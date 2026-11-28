@@ -1,3 +1,6 @@
+// Avoid Pyodide 0.28 JSPI crashes: https://github.com/pyodide/pyodide/issues/5702
+delete WebAssembly.Suspending;
+delete WebAssembly.promising;
 importScripts("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js");
 
 const database = new Promise((resolve, reject) => {
@@ -113,7 +116,10 @@ async function loadText(url) {
 }
 
 const ready = (async () => {
-  const pyodide = await loadPyodide({indexURL: "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/"});
+  const pyodide = await loadPyodide({
+    indexURL: "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
+    enableRunUntilComplete: false,
+  });
   await pyodide.loadPackage("sqlite3");
   pyodide.FS.mkdirTree("/app/data/openings");
   const base = self.location.href;

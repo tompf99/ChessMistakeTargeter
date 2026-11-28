@@ -27,6 +27,8 @@ To build locally, install Python and curl and run `python build_pages.py`. Serve
 
 The Pages version stores downloaded archives, completed game lists, individual engine searches, and completed analyses in the browser's IndexedDB. Writes happen as archives and searches finish, allowing interrupted work to be reused. This cache is separate from the local server's cache and from other browsers or devices; browser storage limits, private browsing, or clearing site data can remove it. As with the local cache, a completed game list does not automatically refresh.
 
+If the browser's Python runtime fails during analysis, reload the page before retrying. Completed cached downloads and engine searches can be reused.
+
 The build includes Stockfish.js and python-chess under GPL-3.0, with their licenses, source archives, and the Stockfish network in `static/vendor`. Stockfish.js source is also available at [nmrugg/stockfish.js](https://github.com/nmrugg/stockfish.js/tree/v19.0.1); the Python runtime is [Pyodide](https://pyodide.org/).
 
 ## Reading the explorer
