@@ -7,6 +7,17 @@ form { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; padding: 1r
 label { display: grid; gap: .3rem; font-size: .85rem; font-weight: 600; }
 input, select, button { font: inherit; padding: .5rem; border: 1px solid #aeb9b6; border-radius: .3rem; }
 input[type=number] { width: 6rem; }
+.options-button { display: grid; place-items: center; width: 2.3rem; height: 2.3rem; padding: .5rem; background: #e5eee9; color: #174e38; }
+.options-button svg { width: 100%; height: 100%; }
+.options-panel { box-sizing: border-box; width: min(36rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1.25rem; border: 0; border-radius: .5rem; color: #202a31; box-shadow: 0 .4rem 1.5rem #0004; }
+.options-panel::backdrop { background: #0008; }
+.options-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+.options-heading h2 { margin: 0; font-size: 1.25rem; }
+.options-grid { display: grid; gap: 1rem; max-width: 34rem; }
+.option-group { display: grid; gap: .6rem; padding-top: .8rem; border-top: 1px solid #cbd6d0; }
+.option-group h2 { margin: 0; color: #174e38; font-size: .95rem; }
+.option-group label { grid-template-columns: minmax(0, 1fr) 8rem; align-items: center; gap: .8rem; }
+.option-group input { box-sizing: border-box; width: 100%; min-width: 0; }
 button { cursor: pointer; background: #246a50; color: white; border: 0; }
 button:disabled { opacity: .6; cursor: wait; }
 #message { min-height: 1.5rem; color: #9c2c2c; }
@@ -41,7 +52,7 @@ nav { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-bo
 nav button { background: #e5eee9; color: #174e38; }
 nav button[aria-current=step] { background: #246a50; color: white; }
 .filter { display: flex; align-items: center; margin-bottom: .8rem; }
-.tabs { display: flex; gap: .35rem; align-items: center; margin-bottom: 1rem; }
+.tabs { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-bottom: 1rem; }
 .tabs [role=tab] { background: #e5eee9; color: #174e38; }
 .tabs [aria-selected=true] { background: #246a50; color: white; }
 .interest-heading { margin-bottom: .5rem; font-weight: 600; }
@@ -62,6 +73,7 @@ th:hover { background: #f0f0f0; }
 #interest-lines th:hover { background: #f0f0f0; }
 main { scrollbar-gutter: stable; }
 td button { background: transparent; color: #176444; font-weight: 700; padding: .15rem; }
+.retired { color: #87531f; font-size: .8em; }
 .continue-message { background: #fff4e6; font-style: italic; color: #666; }
 .book, .excellent { color: #176444; font-weight: 700; }
 .inaccuracy { color: #9a7a12; font-weight: 700; }

@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import queue
 import threading
 import webbrowser
@@ -51,10 +52,28 @@ def analysis_arguments(data):
     )
 
 
+def analysis_options(data):
+    def number(key, default, minimum, maximum):
+        value = data.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not minimum <= value <= maximum:
+            raise ValueError(f"{key} must be a number between {minimum} and {maximum}.")
+        return value
+
+    return {
+        "retirement_months": integer(data, "retirement_months", 6, 0, 120),
+        "white_advantage": number("white_advantage", 2, 0.01, 100),
+        "black_advantage": number("black_advantage", 1, 0.01, 100),
+        "failure_percent": number("failure_percent", 25, 0.01, 100),
+        "min_games": integer(data, "min_games", 2, 2, 1000000),
+        "engine_choices": integer(data, "engine_choices", 1, 1, 218),
+    }
+
+
 @app.post("/api/analyze")
 def analyze_games():
     try:
-        result = analyze(*analysis_arguments(request.get_json()))
+        data = request.get_json()
+        result = analyze(*analysis_arguments(data), **analysis_options(data))
         return jsonify(result)
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
@@ -65,7 +84,9 @@ def analyze_games():
 @app.post("/api/analyze/stream")
 def analyze_stream():
     try:
-        arguments = analysis_arguments(request.get_json())
+        data = request.get_json()
+        arguments = analysis_arguments(data)
+        options = analysis_options(data)
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
 
@@ -91,10 +112,15 @@ def analyze_stream():
     def interest(item):
         send({"type": "interest", "data": item})
 
+    def conversion(item):
+        send({"type": "conversion", "data": item})
+
     def worker():
         try:
             from analyzer import analyze_with_streaming
-            for event in analyze_with_streaming(*arguments, progress=progress, interest=interest):
+            for event in analyze_with_streaming(
+                *arguments, progress=progress, interest=interest, conversion=conversion, **options
+            ):
                 send(event)
         except ClientDisconnected:
             return
@@ -144,6 +170,7 @@ def move():
         return jsonify(explore_move(
             fen, uci, color, depth,
             integer(data, "max_moves", 10, 1, 30),
+            integer(data, "engine_choices", 1, 1, 218),
         ))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
@@ -165,7 +192,7 @@ def position():
         if color not in ("white", "black"):
             raise ValueError("Choose white or black for the player.")
         depth = integer(data, "depth", 8, 1, 20)
-        return jsonify(evaluate_position(fen, moves, color, depth))
+        return jsonify(evaluate_position(fen, moves, color, depth, integer(data, "engine_choices", 1, 1, 218)))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except RuntimeError as exc:

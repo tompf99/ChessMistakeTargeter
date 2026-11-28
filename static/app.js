@@ -1,4 +1,5 @@
 const form = document.querySelector("#form");
+const apiFetch = window.pagesFetch || fetch;
 const message = document.querySelector("#message");
 const results = document.querySelector("#results");
 let line = [];
@@ -124,7 +125,7 @@ async function movePiece(from, to) {
   const boardMessage = document.querySelector("#board-message");
   boardMessage.textContent = "Analyzing move…";
   try {
-    const response = await fetch("/api/move", {
+    const response = await apiFetch("/api/move", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ 
@@ -133,6 +134,7 @@ async function movePiece(from, to) {
         color: settings.color, 
         depth: settings.depth, 
         max_moves: settings.max_moves,
+        engine_choices: settings.engine_choices,
         focused: true
       })
     });
@@ -181,12 +183,59 @@ function findUciRoute(root, moves) {
 }
 
 function showTab(name) {
-  for (const tab of ["explorer", "interest"]) {
+  for (const tab of ["explorer", "interest", "conversions"]) {
     const selected = tab === name;
     document.querySelector(`#${tab}`).hidden = !selected;
     const button = document.querySelector(`#${tab}-tab`);
     button.setAttribute("aria-selected", String(selected));
     button.tabIndex = selected ? 0 : -1;
+  }
+}
+
+let conversionItems = [];
+let conversionRenderPending = false;
+
+function renderConversions(items) {
+  conversionItems = items;
+  const body = document.querySelector("#conversion-lines");
+  body.replaceChildren();
+  document.querySelector("#conversion-empty").hidden = items.length > 0;
+  const sorted = [...items].sort((a, b) =>
+    b.failure_percent - a.failure_percent || b.games - a.games || a.line.localeCompare(b.line)
+  );
+  for (const item of sorted) {
+    const row = body.insertRow();
+    const button = document.createElement("button");
+    button.textContent = item.line || "Starting position";
+    button.addEventListener("click", () => {
+      const selectedRoute = findUciRoute(line[0], item.moves);
+      if (!selectedRoute) {
+        message.textContent = "The recorded line is no longer available.";
+        return;
+      }
+      line = selectedRoute;
+      cursor = line.length - 1;
+      showTab("explorer");
+      render();
+    });
+    row.insertCell().append(button);
+    for (const value of [
+      item.games, item.not_won, `${item.failure_percent.toFixed(1)}%`,
+      displayScore(whiteScore(item.evaluation))
+    ]) {
+      row.insertCell().textContent = value;
+    }
+  }
+}
+
+function addConversion(item) {
+  conversionItems.push(item);
+  if (!conversionRenderPending) {
+    conversionRenderPending = true;
+    requestAnimationFrame(() => {
+      conversionRenderPending = false;
+      renderConversions(conversionItems);
+    });
   }
 }
 
@@ -311,7 +360,8 @@ function mergeFocusedPosition(node, focused) {
       child = {
         ...evaluated, games: played.games, last_played: played.last_played,
         position_games: played.position_games, opening_name: played.opening_name,
-        transpositions: played.transpositions, status: null
+        transpositions: played.transpositions, retired: played.retired,
+        retirement_eligible: played.retirement_eligible, status: null
       };
     } else if (!child) {
       child = evaluated;
@@ -321,6 +371,8 @@ function mergeFocusedPosition(node, focused) {
       child.position_games = played.position_games;
       child.opening_name = played.opening_name;
       child.transpositions = played.transpositions;
+      child.retired = played.retired;
+      child.retirement_eligible = played.retirement_eligible;
     }
     for (const field of ["evaluation", "loss", "rank", "engine_choice"]) {
       child[field] = evaluated[field];
@@ -333,7 +385,10 @@ function mergeFocusedPosition(node, focused) {
     children.push(child);
   }
   for (const child of node.children) {
-    if (!children.includes(child) && (child.games > 0 || child._explored)) children.push(child);
+    if (!children.includes(child) && (child.games > 0 || child._explored)) {
+      child.engine_choice = false;
+      children.push(child);
+    }
   }
   node.children = children.sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
 }
@@ -353,12 +408,12 @@ async function prioritizePosition() {
   if (recorded) for (const uci of recorded.keys()) moves.add(uci);
   focusInFlight.add(node);
   try {
-    const response = await fetch("/api/position", {
+    const response = await apiFetch("/api/position", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         fen: node.fen, moves: [...moves],
-        color: settings.color, depth
+        color: settings.color, depth, engine_choices: settings.engine_choices
       })
     });
     if (!response.headers.get("content-type")?.includes("application/json")) {
@@ -454,6 +509,12 @@ function render() {
     const moveCell = row.insertCell();
     const button = document.createElement("button");
     button.textContent = child.move;
+    if (child.retired) {
+      const badge = document.createElement("span");
+      badge.className = "retired";
+      badge.textContent = " (Retired)";
+      button.append(badge);
+    }
     button.addEventListener("click", () => selectMove(child));
     row.addEventListener("mouseenter", () => showArrow(child.uci));
     row.addEventListener("mouseleave", () => showArrow(null));
@@ -463,7 +524,7 @@ function render() {
     const date = child.last_played ? new Date(child.last_played * 1000).toISOString().slice(0, 10) : "—";
     for (const value of [
       child.rank,
-      child.engine_choice ? (child.games ? "Engine + played" : "Engine") : child.games ? "Played" : "Explored",
+      child.engine_choice ? (child.games ? "Recommended + played" : "Recommended") : child.games ? "Played" : "Explored",
       child.games, child.position_games, date, displayScore(whiteScore(child.evaluation)),
       child.loss == null ? "—" : (child.loss / 100).toFixed(2), child.status || "Pending"
     ]) {
@@ -483,13 +544,15 @@ function render() {
   prioritizePosition();
 }
 
-for (const tab of ["explorer", "interest"]) {
+const tabs = ["explorer", "interest", "conversions"];
+for (const tab of tabs) {
   document.querySelector(`#${tab}-tab`).addEventListener("click", () => showTab(tab));
 }
 document.querySelector(".tabs").addEventListener("keydown", event => {
   if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-  const next = event.target.id === "explorer-tab" ? "interest" : "explorer";
   if (!event.target.matches('[role="tab"]')) return;
+  const index = tabs.indexOf(event.target.id.replace(/-tab$/, ""));
+  const next = tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
   event.preventDefault();
   event.stopPropagation();
   showTab(next);
@@ -562,6 +625,7 @@ board.addEventListener("click", event => {
   }
 });
 document.addEventListener("keydown", event => {
+  if (document.querySelector("#options-panel").open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest("input, select, textarea, [contenteditable=true]")) return;
   if (event.key === "ArrowLeft" && cursor > 0) {
@@ -627,6 +691,7 @@ async function readAnalysis(response, onInitialResult) {
       if (event.type === "progress") updateProgress(event);
       if (event.type === "error") throw new Error(event.error);
       if (event.type === "interest") renderInterest([...interestItems, event.data]);
+      if (event.type === "conversion") addConversion(event.data);
       if (event.type === "partial" || event.type === "result") {
         if (event.type === "result") {
           result = event.data;
@@ -641,16 +706,46 @@ async function readAnalysis(response, onInitialResult) {
   return result;
 }
 
+const optionsButton = document.querySelector("#options-button");
+const optionsPanel = document.querySelector("#options-panel");
+
+function openOptions() {
+  if (!optionsPanel.open) optionsPanel.showModal();
+  optionsButton.setAttribute("aria-expanded", "true");
+}
+
+optionsButton.addEventListener("click", openOptions);
+document.querySelector("#options-close").addEventListener("click", () => optionsPanel.close());
+optionsPanel.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    optionsPanel.close();
+  }
+});
+optionsPanel.addEventListener("close", () => {
+  if (!optionsPanel.open) optionsButton.setAttribute("aria-expanded", "false");
+});
+form.addEventListener("invalid", event => {
+  if (optionsPanel.contains(event.target)) openOptions();
+}, true);
+
 form.addEventListener("submit", async event => {
   event.preventDefault();
+  if (optionsPanel.open) optionsPanel.close();
   const values = new FormData(form);
   const payload = {
     username: values.get("username"), color: values.get("color"),
     max_moves: Number(values.get("max_moves")),
     max_games: values.get("max_games") === "" ? null : Number(values.get("max_games")),
-    depth: Number(values.get("depth"))
+    depth: Number(values.get("depth")),
+    engine_choices: Number(values.get("engine_choices")),
+    retirement_months: Number(values.get("retirement_months")),
+    white_advantage: Number(values.get("white_advantage")),
+    black_advantage: Number(values.get("black_advantage")),
+    failure_percent: Number(values.get("failure_percent")),
+    min_games: Number(values.get("min_games"))
   };
-  const submit = form.querySelector("button");
+  const submit = form.querySelector('button[type="submit"]');
   submit.disabled = true;
   results.hidden = true;
   analysisComplete = 0;
@@ -699,13 +794,14 @@ form.addEventListener("submit", async event => {
       settings = payload;
       if (results.hidden) showTab("explorer");
       renderInterest(data.lines_of_interest);
+      renderConversions(data.failed_conversions);
       document.querySelector("#summary").textContent =
         `${data.username} as ${data.color}: ${data.tree.position_games} usable games from ${data.selected_games} selected; ${data.skipped_games} skipped. Depth ${data.depth}, up to ${data.max_moves} full moves.`;
       results.hidden = false;
       message.textContent = "";
       render();
     };
-    const response = await fetch("/api/analyze/stream", {
+    const response = await apiFetch("/api/analyze/stream", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
     });
     await readAnalysis(response, onResultUpdate);

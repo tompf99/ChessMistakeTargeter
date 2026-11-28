@@ -11,7 +11,8 @@ from pathlib import Path
 import chess
 import chess.engine
 
-from analyzer import CachedEngine, build_tree, cache_connection, classify_move, evaluate_position, evaluate_tree, explore_move, fetch_games, lines_of_interest
+import analyzer
+from analyzer import CachedEngine, build_tree, cache_connection, classify_move, evaluate_position, evaluate_tree, explore_move, failed_conversions, fetch_games, lines_of_interest, retirement_cutoff
 from app import app
 
 
@@ -40,6 +41,105 @@ class FakeEngine:
 
 
 class AnalyzerTests(unittest.TestCase):
+    def test_retirement_counts_recent_opportunities_across_transpositions(self):
+        old = game("1. Nf3 d5 2. g3 Nf6 3. Bg2 *", 100)
+        recent = [game("1. g3 d5 2. Nf3 Nf6 3. d4 *", 200 + i) for i in range(10)]
+        with patch("analyzer.retirement_cutoff", return_value=150):
+            tree, _ = build_tree([old, *recent], 3)
+            node = tree
+            for uci in ("g1f3", "d7d5", "g2g3", "g8f6"):
+                node = node["children"][uci]
+            self.assertTrue(node["children"]["f1g2"]["retired"])
+            tree, _ = build_tree([old, *recent[:9]], 3)
+            node = tree
+            for uci in ("g1f3", "d7d5", "g2g3", "g8f6"):
+                node = node["children"][uci]
+            self.assertFalse(node["children"]["f1g2"]["retired"])
+        with patch("analyzer.retirement_cutoff", return_value=100):
+            tree, _ = build_tree([old, *recent], 3)
+            node = tree
+            for uci in ("g1f3", "d7d5", "g2g3", "g8f6"):
+                node = node["children"][uci]
+            self.assertFalse(node["children"]["f1g2"]["retired"])
+        with patch("analyzer.retirement_cutoff", return_value=150):
+            tree, _ = build_tree([old, *recent, {"pgn": "1. g3 d5 2. Nf3 Nf6 3. d4 *"}], 3)
+            node = tree
+            for uci in ("g1f3", "d7d5", "g2g3", "g8f6"):
+                node = node["children"][uci]
+            self.assertFalse(node["children"]["f1g2"]["retired"])
+        with patch("analyzer.retirement_cutoff", return_value=50):
+            tree, _ = build_tree([old, *recent], 3)
+            node = tree
+            for uci in ("g1f3", "d7d5", "g2g3", "g8f6"):
+                node = node["children"][uci]
+            self.assertFalse(node["children"]["f1g2"]["retired"])
+
+    def test_retirement_cutoff_uses_calendar_months(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(retirement_cutoff(6, now), datetime(2026, 2, 28, 12, 0, tzinfo=timezone.utc).timestamp())
+
+    def test_retirement_uses_only_opportunities_within_move_limit(self):
+        games = [game("1. e4 e5 *", 100)] + [
+            game("1. Nf3 Nf6 2. Ng1 Ng8 3. e4 e5 *", 200 + i) for i in range(10)
+        ]
+        with patch("analyzer.retirement_cutoff", return_value=150):
+            tree, _ = build_tree(games, 1)
+        self.assertTrue(tree["children"]["e2e4"]["retired"])
+
+    def test_failed_conversions_use_known_results_and_player_perspective(self):
+        games = [
+            game('[Result "1-0"]\n\n1. e4 e5 1-0', 4),
+            game('[Result "0-1"]\n\n1. e4 e5 0-1', 3),
+            game('[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2', 2),
+            game("1. e4 e5 *", 1),
+        ]
+        board = chess.Board()
+        board.push_san("e4")
+        tree, _ = build_tree(games, 1)
+        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 1)
+        found = failed_conversions(tree, chess.WHITE, 2, 1, 50, 2)
+        row = next(item for item in found if item["moves"] == ["e2e4"])
+        self.assertEqual((row["games"], row["not_won"], row["failure_percent"]), (3, 2, 200 / 3))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2.01, 1, 50, 2))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 67, 2))
+        tree, _ = build_tree(games, 1)
+        evaluate_tree(tree, FakeEngine({board.fen(): -100}), chess.BLACK, 2, 1)
+        self.assertTrue(any(item["moves"] == ["e2e4"] for item in
+                            failed_conversions(tree, chess.BLACK, 2, 1, 25, 2)))
+
+    def test_conversion_counts_each_game_once_when_position_repeats(self):
+        games = [game('[Result "0-1"]\n\n1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 0-1', 1)]
+        tree, _ = build_tree(games, 4)
+        self.assertEqual((tree["position_games"], tree["finished_games"], tree["black_wins"]), (1, 1, 1))
+
+    def test_failed_conversion_includes_exact_threshold_and_minimum(self):
+        games = [
+            game(f'[Result "{result}"]\n\n1. e4 e5 {result}', index + 1)
+            for index, result in enumerate(("1-0", "1-0", "1-0", "0-1"))
+        ]
+        board = chess.Board()
+        board.push_san("e4")
+        tree, _ = build_tree(games, 1)
+        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 1)
+        self.assertEqual(failed_conversions(tree, chess.WHITE, 2, 1, 25, 4)[0]["failure_percent"], 25)
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 25.01, 4))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 25, 5))
+
+    def test_failed_conversions_combine_transposed_positions_once(self):
+        games = [
+            game('[Result "0-1"]\n\n1. Nf3 d5 2. g3 Nf6 0-1', 1),
+            game('[Result "1-0"]\n\n1. g3 d5 2. Nf3 Nf6 1-0', 2),
+        ]
+        board = chess.Board()
+        for san in ("Nf3", "d5", "g3", "Nf6"):
+            board.push_san(san)
+        tree, _ = build_tree(games, 2)
+        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 2)
+        found = failed_conversions(tree, chess.WHITE)
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]["games"], found[0]["not_won"], found[0]["failure_percent"]), (2, 1, 50))
+
     def test_lines_of_interest_require_recorded_mistake_good_reply_and_favorable_score(self):
         def node(uci, move, status, player_move, evaluation, children=None, games=1):
             return {
@@ -59,6 +159,11 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(result[0]["moves"], ["e2e4", "e7e5"])
         self.assertEqual(result[0]["games"], 3)
         self.assertEqual(result[0]["evaluation"], -50)
+        good["retired"] = True
+        self.assertEqual(lines_of_interest({"children": [mistake]}), [])
+        good["retired"] = False
+        mistake["retired"] = True
+        self.assertEqual(lines_of_interest({"children": [mistake]}), [])
 
     def test_explore_unrecorded_move_and_reject_illegal_moves(self):
         board = chess.Board()
@@ -74,7 +179,7 @@ class AnalyzerTests(unittest.TestCase):
             factory.return_value.__enter__.return_value = FakeEngine({})
             result = explore_move(
                 chess.Board("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2").fen(),
-                "g1f3", "white", 2, 1,
+                "g1f3", "white", 2, 1, engine_choices=3,
             )
         self.assertEqual(len([child for child in result["children"] if child["engine_choice"]]), 3)
 
@@ -96,7 +201,7 @@ class AnalyzerTests(unittest.TestCase):
             board.pop()
         with patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
             factory.return_value.__enter__.return_value = FakeEngine(scores)
-            result = evaluate_position(board.fen(), ["e2e4"], "white", 2)
+            result = evaluate_position(board.fen(), ["e2e4"], "white", 2, engine_choices=3)
         played = next(child for child in result["children"] if child["uci"] == "e2e4")
         self.assertEqual((played["evaluation"], played["loss"], played["rank"]), (0, 100, 4))
         self.assertEqual(len([child for child in result["children"] if child["engine_choice"]]), 3)
@@ -138,6 +243,57 @@ class AnalyzerTests(unittest.TestCase):
                 "fen": chess.Board().fen(), "moves": moves, "color": "white", "depth": 2,
             })
             self.assertEqual(response.status_code, 400)
+
+    def test_recommendation_count_applies_to_position_and_explored_move(self):
+        client = app.test_client()
+        board = chess.Board()
+        with patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
+            factory.return_value.__enter__.return_value = FakeEngine({})
+            for count in (1, 3):
+                position = client.post("/api/position", json={
+                    "fen": board.fen(), "moves": ["e2e4"], "color": "white",
+                    "depth": 2, "engine_choices": count,
+                }).get_json()
+                self.assertEqual(sum(child["engine_choice"] for child in position["children"]), count)
+                self.assertTrue(any(child["uci"] == "e2e4" for child in position["children"]))
+                explored = client.post("/api/move", json={
+                    "fen": board.fen(), "uci": "e2e4", "color": "white",
+                    "depth": 2, "max_moves": 1, "engine_choices": count,
+                }).get_json()
+                self.assertEqual(sum(child["engine_choice"] for child in explored["children"]), count)
+            default = client.post("/api/position", json={
+                "fen": board.fen(), "moves": [], "color": "white", "depth": 2,
+            }).get_json()
+            self.assertEqual(len(default["children"]), 1)
+            for endpoint, payload in (
+                ("/api/position", {"fen": board.fen(), "moves": [], "color": "white"}),
+                ("/api/move", {"fen": board.fen(), "uci": "e2e4", "color": "white"}),
+                ("/api/analyze/stream", {"username": "Alice", "color": "white"}),
+            ):
+                for invalid in (0, 219, True):
+                    self.assertEqual(client.post(endpoint, json={**payload, "engine_choices": invalid}).status_code, 400)
+
+    def test_cached_analysis_is_separate_for_recommendation_count(self):
+        games = [game("1. e4 e5 *", 1)]
+        payload = {"username": "Alice", "color": "white", "depth": 2, "max_moves": 1}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("analyzer.CACHE_DIR", Path(directory)), \
+             patch("analyzer.fetch_games", return_value=games), \
+             patch("analyzer.find_engine", return_value=sys.executable), \
+             patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
+            factory.return_value.__enter__.return_value = FakeEngine({})
+            client = app.test_client()
+            for count in (1, 3, 1):
+                factory.reset_mock()
+                response = client.post("/api/analyze/stream", json={**payload, "engine_choices": count})
+                events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+                children = events[-1]["data"]["tree"]["children"]
+                self.assertEqual(sum(child["engine_choice"] for child in children), count)
+                self.assertTrue(any(child["uci"] == "e2e4" and child["games"] for child in children))
+                if count == 1 and not any(event["type"] == "partial" for event in events):
+                    factory.assert_not_called()
+                else:
+                    factory.assert_called_once()
 
     def test_tree_counts_recency_and_full_move_limit(self):
         tree, skipped = build_tree([
@@ -471,8 +627,118 @@ os._exit(0)
         self.assertLess(next(i for i, event in enumerate(events) if event["type"] == "interest"),
                         next(i for i, event in enumerate(events) if event["type"] == "result"))
 
+    def test_stream_conversions_and_cached_threshold_changes(self):
+        games = [
+            game('[Result "1-0"]\n\n1. e4 e5 1-0', 2),
+            game('[Result "0-1"]\n\n1. e4 e5 0-1', 1),
+        ]
+        board = chess.Board()
+        board.push_san("e4")
+        payload = {"username": "Alice", "color": "white", "depth": 2, "max_moves": 1,
+                   "white_advantage": 2, "failure_percent": 50, "min_games": 2}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("analyzer.CACHE_DIR", Path(directory)), \
+             patch("analyzer.fetch_games", return_value=games), \
+             patch("analyzer.find_engine", return_value=sys.executable), \
+             patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
+            factory.return_value.__enter__.return_value = FakeEngine({board.fen(): 200})
+            client = app.test_client()
+            response = client.post("/api/analyze/stream", json=payload)
+            events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+            streamed = [e["data"] for e in events if e["type"] == "conversion"]
+            self.assertTrue(any(item["moves"] == ["e2e4"] for item in streamed))
+            self.assertEqual(streamed, events[-1]["data"]["failed_conversions"])
+            self.assertLess(next(i for i, event in enumerate(events) if event["type"] == "conversion"),
+                            next(i for i, event in enumerate(events) if event["type"] == "result"))
+            factory.reset_mock()
+            response = client.post("/api/analyze/stream", json={**payload, "white_advantage": 3})
+            cached = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+            self.assertEqual(cached[-1]["data"]["failed_conversions"], [])
+            factory.assert_not_called()
+
+    def test_cached_tree_recalculates_retirement_for_options(self):
+        games = [game("1. e4 e5 *", 100)] + [
+            game("1. d4 d5 *", 200 + i) for i in range(10)
+        ]
+        payload = {"username": "Alice", "color": "white", "depth": 2, "max_moves": 1}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("analyzer.CACHE_DIR", Path(directory)), \
+             patch("analyzer.fetch_games", return_value=games), \
+             patch("analyzer.find_engine", return_value=sys.executable), \
+             patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
+            factory.return_value.__enter__.return_value = FakeEngine({})
+            client = app.test_client()
+            with patch("analyzer.retirement_cutoff", return_value=150):
+                response = client.post("/api/analyze/stream", json=payload)
+                events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+            old_move = next(child for child in events[-1]["data"]["tree"]["children"] if child["uci"] == "e2e4")
+            self.assertTrue(old_move["retired"])
+            factory.reset_mock()
+            with patch("analyzer.retirement_cutoff", return_value=50):
+                response = client.post("/api/analyze/stream", json={**payload, "retirement_months": 12})
+                events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+            old_move = next(child for child in events[-1]["data"]["tree"]["children"] if child["uci"] == "e2e4")
+            self.assertFalse(old_move["retired"])
+            factory.assert_not_called()
+
+    def test_only_selected_players_moves_retire_in_stream_and_existing_cache(self):
+        cases = [
+            ("white", "1. d4 d5 *", "e2e4", None),
+            ("black", "1. d4 d5 *", None, "e2e4"),
+            ("white", "1. e4 c5 *", None, "e7e5"),
+            ("black", "1. e4 c5 *", "e7e5", None),
+        ]
+        for color, recent_pgn, retired_uci, opponent_uci in cases:
+            with self.subTest(color=color, recent=recent_pgn), tempfile.TemporaryDirectory() as directory, \
+                 patch("analyzer.CACHE_DIR", Path(directory)), \
+                 patch("analyzer.find_engine", return_value=sys.executable), \
+                 patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory, \
+                 patch("analyzer.retirement_cutoff", return_value=150):
+                games = [game("1. e4 e5 *", 100)] + [game(recent_pgn, 200 + i) for i in range(10)]
+                factory.return_value.__enter__.return_value = FakeEngine({})
+                payload = {"username": "Alice", "color": color, "depth": 2, "max_moves": 1}
+                with patch("analyzer.fetch_games", return_value=games):
+                    client = app.test_client()
+                    response = client.post("/api/analyze/stream", json=payload)
+                    events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+
+                    def find_move(tree, uci):
+                        e4 = next(child for child in tree["children"] if child["uci"] == "e2e4")
+                        return e4 if uci == "e2e4" else next(child for child in e4["children"] if child["uci"] == uci)
+
+                    partial = next(event["data"]["tree"] for event in events if event["type"] == "partial")
+                    final = events[-1]["data"]["tree"]
+                    for tree in (partial, final):
+                        if retired_uci:
+                            self.assertTrue(find_move(tree, retired_uci)["retired"])
+                        if opponent_uci:
+                            opponent = find_move(tree, opponent_uci)
+                            self.assertFalse(opponent["retired"])
+                            self.assertFalse(opponent["retirement_eligible"])
+
+                    if opponent_uci:
+                        opponent = find_move(final, opponent_uci)
+                        opponent["retired"] = opponent["retirement_eligible"] = True
+                        cached = {"tree": final, "skipped_games": 0, "games_digest": analyzer.games_digest(games)}
+                        factory.reset_mock()
+                        with patch("analyzer.load_cached_analysis", return_value=cached):
+                            response = client.post("/api/analyze/stream", json=payload)
+                            cached_events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
+                        opponent = find_move(cached_events[-1]["data"]["tree"], opponent_uci)
+                        self.assertFalse(opponent["retired"])
+                        self.assertFalse(opponent["retirement_eligible"])
+                        factory.assert_not_called()
+
+    def test_api_rejects_invalid_conversion_and_retirement_options(self):
+        client = app.test_client()
+        for key, value in [("retirement_months", -1), ("white_advantage", 0), ("black_advantage", True),
+                           ("failure_percent", 101), ("min_games", 1)]:
+            for url in ("/api/analyze", "/api/analyze/stream"):
+                response = client.post(url, json={"username": "Alice", "color": "white", key: value})
+                self.assertEqual(response.status_code, 400, (url, key))
+
     def test_stream_emits_progress_result_and_errors(self):
-        def fake_analyze(*args, progress, interest):
+        def fake_analyze(*args, progress, interest, **options):
             progress("fetch", 1, 2)
             yield {"type": "partial", "data": {"ok": False}}
             interest({"line": "1. e4 e5"})
@@ -528,7 +794,7 @@ os._exit(0)
             factory.assert_called()
 
     def test_stream_reports_serialization_errors(self):
-        def bad_stream(*args, progress, interest):
+        def bad_stream(*args, progress, interest, **options):
             yield {"type": "partial", "data": {("invalid",): 1}}
         with patch("analyzer.analyze_with_streaming", side_effect=bad_stream):
             response = app.test_client().post(
@@ -590,7 +856,7 @@ os._exit(0)
             board.push(move)
             scores[board.fen()] = score
             board.pop()
-        evaluate_tree(tree, FakeEngine(scores), chess.WHITE, 8, 1)
+        evaluate_tree(tree, FakeEngine(scores), chess.WHITE, 8, 1, engine_choices=3)
         self.assertEqual([child["move"] for child in tree["children"]], ["d4", "Nf3", "c4", "e4"])
         self.assertEqual([child["loss"] for child in tree["children"]], [0, 20, 40, 120])
         self.assertEqual(tree["children"][0]["games"], 0)

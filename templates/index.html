@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chess Mistake Targeter</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
   <main>
@@ -16,10 +16,41 @@
       <label>Player's color
         <select name="color"><option value="white">White</option><option value="black">Black</option></select>
       </label>
-      <label>Maximum full moves <input name="max_moves" type="number" min="1" max="30" value="10" required></label>
-      <label>Recent games (blank = unlimited) <input name="max_games" type="number" min="1" step="1" placeholder="Unlimited"></label>
-      <label>Engine depth <input name="depth" type="number" min="1" max="20" value="8" required></label>
+      <button id="options-button" class="options-button" type="button" aria-label="Options" aria-controls="options-panel" aria-expanded="false" title="Options">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+          <path fill-rule="evenodd" d="M10 1h4l.6 2.6c.6.2 1.2.4 1.8.8L18.7 3l2.8 2.8-1.4 2.3c.4.6.6 1.2.8 1.8l2.6.6v4l-2.6.6c-.2.6-.4 1.2-.8 1.8l1.4 2.3-2.8 2.8-2.3-1.4c-.6.4-1.2.6-1.8.8L14 24h-4l-.6-2.6c-.6-.2-1.2-.4-1.8-.8L5.3 22 2.5 19.2l1.4-2.3c-.4-.6-.6-1.2-.8-1.8l-2.6-.6v-4l2.6-.6c.2-.6.4-1.2.8-1.8L2.5 5.8 5.3 3l2.3 1.4c.6-.4 1.2-.6 1.8-.8L10 1zm2 8a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"></path>
+        </svg>
+      </button>
       <button type="submit">Analyze games</button>
+      <dialog id="options-panel" class="options-panel" aria-labelledby="options-title">
+        <div class="options-heading">
+          <h2 id="options-title">Options</h2>
+          <button id="options-close" type="button" aria-label="Close options" autofocus>Close</button>
+        </div>
+        <div class="options-grid">
+          <section class="option-group">
+            <h2>Game analysis</h2>
+            <label>Maximum full moves <input name="max_moves" type="number" min="1" max="30" value="10" required></label>
+            <label>Recent games (blank = unlimited) <input name="max_games" type="number" min="1" step="1" placeholder="Unlimited"></label>
+            <label>Engine depth <input name="depth" type="number" min="1" max="20" value="8" required></label>
+          </section>
+          <section class="option-group">
+            <h2>Move recommendations</h2>
+            <label>Recommended moves <input name="engine_choices" type="number" min="1" max="218" value="1" required></label>
+          </section>
+          <section class="option-group">
+            <h2>Retired moves</h2>
+            <label>Retirement protection (months) <input name="retirement_months" type="number" min="0" max="120" value="6" required></label>
+          </section>
+          <section class="option-group">
+            <h2>Failed conversions</h2>
+            <label>White advantage (pawns) <input name="white_advantage" type="number" min="0.01" max="100" step="0.01" value="2" required></label>
+            <label>Black advantage (pawns) <input name="black_advantage" type="number" min="0.01" max="100" step="0.01" value="1" required></label>
+            <label>Not won threshold (%) <input name="failure_percent" type="number" min="0.01" max="100" step="0.01" value="25" required></label>
+            <label>Minimum finished games <input name="min_games" type="number" min="2" max="1000000" value="2" required></label>
+          </section>
+        </dialog>
+      </div>
     </form>
     <p id="message" role="status" aria-live="polite"></p>
     <div id="progress" class="progress" hidden>
@@ -33,6 +64,7 @@
       <div class="tabs" role="tablist" aria-label="Analysis views">
         <button id="explorer-tab" role="tab" aria-selected="true" aria-controls="explorer">Explorer</button>
         <button id="interest-tab" role="tab" aria-selected="false" aria-controls="interest" tabindex="-1">Lines of interest</button>
+        <button id="conversions-tab" role="tab" aria-selected="false" aria-controls="conversions" tabindex="-1">Failed conversions</button>
         <span class="help"><button type="button" class="help-button" aria-label="Explorer help" aria-describedby="explorer-help">?</button><span id="explorer-help" role="tooltip">Drag or click squares to move. Hover over a move for its arrow. Use ← and → to navigate. Evaluation is shown from White's perspective. Game counts include transpositions.</span></span>
         <span class="help"><button type="button" class="help-button" aria-label="Classification help" aria-describedby="classification-help">?</button><span id="classification-help" role="tooltip">Loss versus best: Excellent ≤0.20 pawns, Inaccuracy 0.21–1.00, Mistake 1.01–2.00, Blunder &gt;2.00. Book is a recorded opening move in the first 10 moves losing at most 0.20. Scores and thresholds are estimates.</span></span>
       </div>
@@ -65,13 +97,18 @@
       </div>
       </div>
       <div id="interest" role="tabpanel" aria-labelledby="interest-tab" hidden>
-        <div class="interest-heading">Recorded lines <span class="help"><button type="button" class="help-button" aria-label="Lines of interest help" aria-describedby="interest-help">?</button><span id="interest-help" role="tooltip">The player made a mistake or blunder, all our moves were Book or Excellent, and a recorded reply left the evaluation in our favor. Counts and dates are for the exact recorded line.</span></span></div>
+        <div class="interest-heading">Recorded lines <span class="help"><button type="button" class="help-button" aria-label="Lines of interest help" aria-describedby="interest-help">?</button><span id="interest-help" role="tooltip">The player made a mistake or blunder, all our moves were Book or Excellent, and a recorded reply left the evaluation in our favor. Lines containing retired moves are excluded. Counts and dates are for the exact recorded line.</span></span></div>
         <div class="table-wrap"><table><thead><tr><th>Line</th><th>Games</th><th>Last played</th><th>Eval</th></tr></thead><tbody id="interest-lines"></tbody></table></div>
         <p id="interest-empty" hidden>No matching recorded lines.</p>
+      </div>
+      <div id="conversions" role="tabpanel" aria-labelledby="conversions-tab" hidden>
+        <div class="interest-heading">Positions where the player did not convert an advantage</div>
+        <div class="table-wrap"><table><thead><tr><th>Line</th><th>Finished games</th><th>Not won</th><th>Not won %</th><th>Eval</th></tr></thead><tbody id="conversion-lines"></tbody></table></div>
+        <p id="conversion-empty" hidden>No matching positions.</p>
       </div>
     </section>
     <dialog id="promotion"><form method="dialog"><p>Promote to:</p><button value="q">Queen</button><button value="r">Rook</button><button value="b">Bishop</button><button value="n">Knight</button><button value="">Cancel</button></form></dialog>
   </main>
-  <script src="/static/app.js"></script>
+  <script src="static/app.js"></script>
 </body>
 </html>

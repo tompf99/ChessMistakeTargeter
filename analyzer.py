@@ -2,6 +2,7 @@
 
 import io
 import csv
+import calendar
 import re
 import shutil
 import urllib.error
@@ -26,7 +27,7 @@ import chess.pgn
 API = "https://api.chess.com/pub"
 HEADERS = {"User-Agent": "ChessMistakeTargeter/1.0 (local opening analysis)"}
 USERNAME = re.compile(r"^[A-Za-z0-9_-]{1,25}$")
-ENGINE_CHOICES = 3
+ENGINE_CHOICES = 1
 EXCELLENT_MAX_LOSS = 20
 INACCURACY_MAX_LOSS = 100
 MISTAKE_MAX_LOSS = 200
@@ -190,16 +191,16 @@ class CachedEngine:
             raise RuntimeError(f"Could not use engine cache: {exc}") from exc
 
 
-def analysis_cache_key(username, color, max_moves, depth, max_games):
+def analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
     """Generate a cache key for analysis."""
-    key_str = f"analysis-v3:{username}:{color}:{max_moves}:{depth}:{max_games or 'unlimited'}"
+    key_str = f"analysis-v5:{username}:{color}:{max_moves}:{depth}:{max_games or 'unlimited'}:{engine_choices}"
     return hashlib.md5(key_str.encode()).hexdigest()
 
 
-def load_cached_analysis(username, color, max_moves, depth, max_games):
+def load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
     """Load cached analysis tree if it exists."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games)}.json"
+    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices)}.json"
     if cache_file.exists():
         try:
             with open(cache_file, encoding="utf-8") as f:
@@ -210,10 +211,10 @@ def load_cached_analysis(username, color, max_moves, depth, max_games):
     return None
 
 
-def save_cached_analysis(root, username, color, max_moves, depth, max_games):
+def save_cached_analysis(root, username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
     """Save analyzed tree to cache."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games)}.json"
+    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices)}.json"
     temp_file = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE_DIR, delete=False) as f:
@@ -330,6 +331,8 @@ def new_node(san, fen, uci=None):
         "move": san, "uci": uci, "fen": fen, "games": 0, "position_games": 0,
         "path_games": 0, "path_last_played": 0,
         "last_played": 0, "opening_name": None, "transpositions": [],
+        "retired": False, "retirement_eligible": False,
+        "finished_games": 0, "white_wins": 0, "black_wins": 0,
         "children": {}, "evaluation": None, "swing": None,
         "rank": None, "loss": None, "engine_choice": False,
         "status": None, "player_move": False, "position_key": None, "line_continued": False,
@@ -365,17 +368,30 @@ def format_line(moves):
     return " ".join(result)
 
 
-def build_tree(games, max_moves):
+def retirement_cutoff(months, now=None):
+    now = now or datetime.now(timezone.utc)
+    year, month = divmod(now.year * 12 + now.month - 1 - months, 12)
+    month += 1
+    return now.replace(year=year, month=month, day=min(now.day, calendar.monthrange(year, month)[1])).timestamp()
+
+
+def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
     root = new_node("", chess.Board().fen())
     skipped = 0
     game_paths = []
     position_stats = defaultdict(lambda: {
         "games": set(), "last_played": 0, "routes": defaultdict(set),
+        "finished_games": 0, "white_wins": 0, "black_wins": 0,
     })
     edge_stats = defaultdict(lambda: {"games": set(), "last_played": 0})
+    opportunities = defaultdict(list)
 
-    def add_position(key, game_id, date, path):
+    def add_position(key, game_id, date, path, outcome):
         stat = position_stats[key]
+        if game_id not in stat["games"] and outcome in ("1-0", "0-1", "1/2-1/2"):
+            stat["finished_games"] += 1
+            stat["white_wins"] += outcome == "1-0"
+            stat["black_wins"] += outcome == "0-1"
         stat["games"].add(game_id)
         stat["last_played"] = max(stat["last_played"], date)
         stat["routes"][tuple(path)].add(game_id)
@@ -405,18 +421,20 @@ def build_tree(games, max_moves):
             skipped += 1
             continue
         date = game.get("end_time", 0)
+        outcome = parsed.headers.get("Result")
         node = root
         node["games"] += 1
         node["last_played"] = max(node["last_played"], date)
         node["path_games"] += 1
         node["path_last_played"] = max(node["path_last_played"], date)
         path = []
-        node["position_key"] = add_position(moves[0][3], game_id, date, path)
+        node["position_key"] = add_position(moves[0][3], game_id, date, path, outcome)
         node["_path"] = tuple(path)
-        for uci, san, fen, source_key, target_key in moves:
+        for ply, (uci, san, fen, source_key, target_key) in enumerate(moves):
             edge = edge_stats[(source_key, uci)]
             edge["games"].add(game_id)
             edge["last_played"] = max(edge["last_played"], date)
+            opportunities[source_key].append((date, game_id, ply, uci))
             path.append(san)
             node = node["children"].setdefault(uci, new_node(san, fen))
             node["games"] += 1
@@ -426,8 +444,20 @@ def build_tree(games, max_moves):
             node["uci"] = uci
             node["position_key"] = target_key
             node["_path"] = tuple(path)
-            add_position(target_key, game_id, date, path)
+            add_position(target_key, game_id, date, path, outcome)
         game_paths.append((date, game_id, tuple(move[0] for move in moves)))
+
+    cutoff = retirement_cutoff(retirement_months)
+    recent_opportunities = {
+        key: sorted(events, key=lambda event: (-event[0], event[1], -event[2]))[:10]
+        for key, events in opportunities.items() if all(event[0] > 0 for event in events)
+    }
+    for (source_key, uci), edge in edge_stats.items():
+        latest = recent_opportunities.get(source_key, ())
+        edge["retirement_eligible"] = (
+            source_key[1] == player_color and len(latest) == 10 and all(event[3] != uci for event in latest)
+        )
+        edge["retired"] = edge["retirement_eligible"] and edge["last_played"] < cutoff
 
     # Preserve the trie edge keys while adding aggregate position metadata.
     def prepare(node):
@@ -437,10 +467,14 @@ def build_tree(games, max_moves):
             if edge:
                 child["games"] = len(edge["games"])
                 child["last_played"] = edge["last_played"]
+                child["retired"] = edge["retired"]
+                child["retirement_eligible"] = edge["retirement_eligible"]
             prepare(child)
         stat = position_stats.get(node["position_key"])
         if stat:
             node["position_games"] = len(stat["games"])
+            for field in ("finished_games", "white_wins", "black_wins"):
+                node[field] = stat[field]
             routes = sorted(stat["routes"].items(), key=lambda item: (-len(item[1]), item[0]))
             node["transpositions"] = [
                 {"line": format_line(route), "moves": list(route), "games": len(route_games)}
@@ -469,7 +503,7 @@ def classify_move(loss, is_book=False):
 
 
 def interest_step(child, route, saw_mistake, replied):
-    if not child["path_games"]:
+    if not child["path_games"] or child.get("retired"):
         return None
     if not child["player_move"] and child["status"] not in ("Book", "Excellent"):
         return None
@@ -493,8 +527,81 @@ def interest_entry(path):
     }
 
 
-def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, progress=None, interest=None):
+def conversion_entry(node, path, player_color, white_advantage, black_advantage, failure_percent, min_games):
+    games = node["finished_games"]
+    wins = node["white_wins"] if player_color == chess.WHITE else node["black_wins"]
+    threshold = white_advantage if player_color == chess.WHITE else black_advantage
+    if games < min_games or node["evaluation"] is None or node["evaluation"] < threshold * 100:
+        return None
+    not_won = games - wins
+    percentage = not_won * 100 / games
+    if percentage < failure_percent:
+        return None
+    return {
+        "moves": [item["uci"] for item in path],
+        "line": format_line([item["move"] for item in path]),
+        "games": games, "not_won": not_won, "failure_percent": percentage,
+        "evaluation": node["evaluation"], "opening_name": node["opening_name"],
+    }
+
+
+def failed_conversions(root, player_color, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2):
+    found = []
+    seen = set()
+
+    def walk(node, path):
+        if not path or node["path_games"]:
+            key = position_key(chess.Board(node["fen"]))
+            if key not in seen:
+                item = conversion_entry(node, path, player_color, white_advantage, black_advantage,
+                                        failure_percent, min_games)
+                if item is not None:
+                    found.append(item)
+                    seen.add(key)
+            for child in node["children"]:
+                walk(child, path + [child])
+
+    walk(root, [])
+    return sorted(found, key=lambda item: (-item["failure_percent"], -item["games"], item["line"]))
+
+
+def update_retirement(root, months):
+    cutoff = retirement_cutoff(months)
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if not node["player_move"]:
+            node["retirement_eligible"] = False
+        node["retired"] = node["retirement_eligible"] and node["last_played"] < cutoff
+        pending.extend(node["children"])
+
+
+def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
+                  conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+                  engine_choices=ENGINE_CHOICES):
     """Scores and swings are always from the chosen player's perspective."""
+    steps = evaluate_tree_steps(root, player_color, depth, max_moves, start_ply, progress, interest, conversion,
+                                white_advantage, black_advantage, failure_percent, min_games, engine_choices)
+    try:
+        request = next(steps)
+    except StopIteration:
+        return
+    while True:
+        fen, search_depth, multipv, root_moves = request
+        result = engine.analyse(
+            chess.Board(fen), chess.engine.Limit(depth=search_depth), multipv=multipv,
+            root_moves=None if root_moves is None else [chess.Move.from_uci(move) for move in root_moves],
+        )
+        try:
+            request = steps.send(result)
+        except StopIteration:
+            return
+
+
+def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
+                        conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+                        engine_choices=ENGINE_CHOICES):
+    """Yield engine searches so the same analysis can use synchronous or asynchronous engines."""
     cache = {}
     analysis = root.pop("_analysis", {"edge_stats": {}, "position_stats": {}})
     edge_stats = analysis["edge_stats"]
@@ -510,7 +617,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
     def score(fen):
         if fen not in cache:
             board = chess.Board(fen)
-            info = engine.analyse(board, chess.engine.Limit(depth=depth))
+            info = yield (board.fen(), depth, None, None)
             value = info["score"].pov(player_color).score(mate_score=100000)
             if value is None:
                 raise RuntimeError("The engine did not return a usable evaluation.")
@@ -532,14 +639,12 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
                 scores[pv[0]] = value
             return scores
 
-        scores = read_scores(engine.analyse(
-            board, chess.engine.Limit(depth=depth), multipv=min(ENGINE_CHOICES, len(legal_moves))
-        ))
+        infos = yield (board.fen(), depth, min(engine_choices, len(legal_moves)), None)
+        scores = read_scores(infos)
         missing = [move for move in recorded_moves if move not in scores]
         if missing:
-            scores.update(read_scores(engine.analyse(
-                board, chess.engine.Limit(depth=depth), multipv=len(missing), root_moves=missing
-            )))
+            infos = yield (board.fen(), depth, len(missing), [move.uci() for move in missing])
+            scores.update(read_scores(infos))
         if not scores or any(move not in scores for move in recorded_moves):
             raise RuntimeError("The engine did not evaluate all requested moves.")
         return scores
@@ -549,6 +654,8 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
         if not stat:
             return
         node["position_games"] = len(stat["games"])
+        for field in ("finished_games", "white_wins", "black_wins"):
+            node[field] = stat[field]
         node["transpositions"] = [
             {"line": format_line(path), "moves": list(path), "games": len(route_games)}
             for path, route_games in sorted(
@@ -560,7 +667,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
         if node.get("_initialized"):
             return
         node["_initialized"] = True
-        node["evaluation"] = score(node["fen"])
+        node["evaluation"] = yield from score(node["fen"])
         node["opening_name"] = openings.get(position_key(chess.Board(node["fen"])), previous_opening)
         recorded = node["children"]
         node["children"] = []
@@ -572,7 +679,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
         moves = sorted(set(transposed_moves + [
             chess.Move.from_uci(uci) for uci in recorded
         ]), key=lambda move: move.uci())
-        scores = candidate_scores(board, moves)
+        scores = yield from candidate_scores(board, moves)
         if not scores:
             return
         ranked = sorted(scores, key=lambda move: (-scores[move], move.uci()))
@@ -590,9 +697,11 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
                 if edge:
                     child["games"] = len(edge["games"])
                     child["last_played"] = edge["last_played"]
+                    child["retired"] = edge["retired"]
+                    child["retirement_eligible"] = edge["retirement_eligible"]
             child["rank"] = index + 1
             child["loss"] = best - scores[move]
-            child["engine_choice"] = index < ENGINE_CHOICES
+            child["engine_choice"] = index < engine_choices
             child["player_move"] = board.turn == player_color
             child["opening_name"] = openings.get(position_key(chess.Board(child["fen"])), node["opening_name"])
             child_route = route + (child["move"],)
@@ -606,7 +715,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
             )
             if not (child["games"] and uci in recorded):
                 child["children"] = []
-                child["evaluation"] = score(child["fen"])
+                child["evaluation"] = yield from score(child["fen"])
                 # Mark if line may have continued beyond our max_moves
                 child["line_continued"] = child["games"] > 0 and ply >= max_moves * 2 - 1
             node["children"].append(child)
@@ -624,11 +733,27 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
             ]
         game_paths = recorded_paths(root)
 
-    initialize(root, start_ply, (), None)
+    yield from initialize(root, start_ply, (), None)
     announced = set()
+    announced_conversions = set()
+
+    def announce_conversion(node, path):
+        if not conversion:
+            return
+        key = position_key(chess.Board(node["fen"]))
+        if key in announced_conversions:
+            return
+        item = conversion_entry(node, path, player_color, white_advantage, black_advantage,
+                                failure_percent, min_games)
+        if item is not None:
+            announced_conversions.add(key)
+            conversion(item)
+
+    announce_conversion(root, [])
     for completed_games, game_path in enumerate(game_paths, 1):
         node = root
         route = ()
+        conversion_path = []
         interest_state = ([], False, False) if interest else None
         for ply, uci in enumerate(game_path, start_ply + 1):
             child = next(child for child in node["children"] if child["uci"] == uci)
@@ -636,13 +761,15 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
             if interest_state is not None:
                 interest_state = interest_step(child, *interest_state)
                 if interest_state is not None and interest_state[1] and interest_state[2]:
-                    child["evaluation"] = score(child["fen"])
+                    child["evaluation"] = yield from score(child["fen"])
                     if child["evaluation"] < 0:
                         if id(child) not in announced:
                             interest(interest_entry(interest_state[0]))
                             announced.add(id(child))
                         interest_state = None
-            initialize(child, ply, route, node["opening_name"])
+            yield from initialize(child, ply, route, node["opening_name"])
+            conversion_path.append(child)
+            announce_conversion(child, conversion_path)
             node = child
         if progress and total_games:
             progress("analysis", completed_games, total_games)
@@ -675,7 +802,7 @@ def lines_of_interest(root):
     return sorted(lines, key=lambda item: (-item["games"], -item["last_played"], item["line"]))
 
 
-def explore_move(fen, uci, color, depth, max_moves):
+def explore_move(fen, uci, color, depth, max_moves, engine_choices=ENGINE_CHOICES):
     try:
         board = chess.Board(fen)
         move = chess.Move.from_uci(uci)
@@ -694,7 +821,8 @@ def explore_move(fen, uci, color, depth, max_moves):
     try:
         with chess.engine.SimpleEngine.popen_uci(find_engine(), timeout=30) as engine:
             evaluate_tree(root, engine, chess.WHITE if color == "white" else chess.BLACK,
-                          depth, max(max_moves, board.ply() // 2 + 1), start_ply=board.ply() - 1)
+                          depth, max(max_moves, board.ply() // 2 + 1), start_ply=board.ply() - 1,
+                          engine_choices=engine_choices)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
@@ -703,7 +831,7 @@ def explore_move(fen, uci, color, depth, max_moves):
     return selected
 
 
-def evaluate_position(fen, moves, color, depth):
+def evaluate_position(fen, moves, color, depth, engine_choices=ENGINE_CHOICES):
     try:
         board = chess.Board(fen)
         parsed_moves = [chess.Move.from_uci(uci) for uci in moves]
@@ -719,7 +847,8 @@ def evaluate_position(fen, moves, color, depth):
         board.pop()
     try:
         with chess.engine.SimpleEngine.popen_uci(find_engine(), timeout=30) as engine:
-            evaluate_tree(root, engine, chess.WHITE if color == "white" else chess.BLACK, depth, 1)
+            evaluate_tree(root, engine, chess.WHITE if color == "white" else chess.BLACK, depth, 1,
+                          engine_choices=engine_choices)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
@@ -735,7 +864,9 @@ def find_engine():
     return shutil.which("stockfish") or "/usr/games/stockfish"
 
 
-def analyze(username, color, max_moves, max_games, depth, progress=None):
+def analyze(username, color, max_moves, max_games, depth, progress=None, retirement_months=6,
+            white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+            engine_choices=ENGINE_CHOICES):
     if not USERNAME.fullmatch(username):
         raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
     if progress:
@@ -744,13 +875,13 @@ def analyze(username, color, max_moves, max_games, depth, progress=None):
         progress("prepare", 0, None)
     else:
         games = fetch_games(username, color, max_games)
-    root, skipped = build_tree(games, max_moves)
+    root, skipped = build_tree(games, max_moves, retirement_months, chess.WHITE if color == "white" else chess.BLACK)
     if not root["games"]:
         raise ValueError("No usable standard chess games found for that player and color.")
     try:
         with chess.engine.SimpleEngine.popen_uci(find_engine(), timeout=30) as engine:
             evaluate_tree(root, engine, chess.WHITE if color == "white" else chess.BLACK, depth, max_moves,
-                          progress=progress)
+                          progress=progress, engine_choices=engine_choices)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
@@ -758,13 +889,19 @@ def analyze(username, color, max_moves, max_games, depth, progress=None):
     return {
         "tree": root, "selected_games": len(games), "skipped_games": skipped,
         "lines_of_interest": lines_of_interest(root),
+        "failed_conversions": failed_conversions(
+            root, chess.WHITE if color == "white" else chess.BLACK,
+            white_advantage, black_advantage, failure_percent, min_games,
+        ),
         "username": username, "color": color, "max_moves": max_moves,
         "depth": depth,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def analyze_with_streaming(username, color, max_moves, max_games, depth, progress=None, interest=None):
+def analyze_with_streaming(username, color, max_moves, max_games, depth, progress=None, interest=None,
+                           conversion=None, retirement_months=6, white_advantage=2.0, black_advantage=1.0,
+                           failure_percent=25.0, min_games=2, engine_choices=ENGINE_CHOICES):
     """Analyze games and yield partial results as analysis progresses."""
     if not USERNAME.fullmatch(username):
         raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
@@ -775,13 +912,18 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
     else:
         games = fetch_games(username, color, max_games)
     digest = games_digest(games)
-    cached_analysis = load_cached_analysis(username, color, max_moves, depth, max_games)
+    cached_analysis = load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices)
     if cached_analysis and cached_analysis.get("games_digest") == digest:
         root = cached_analysis["tree"]
+        update_retirement(root, retirement_months)
         skipped = cached_analysis["skipped_games"]
         initial_result = {
             "tree": root, "selected_games": len(games), "skipped_games": skipped,
             "lines_of_interest": lines_of_interest(root),
+            "failed_conversions": failed_conversions(
+                root, chess.WHITE if color == "white" else chess.BLACK,
+                white_advantage, black_advantage, failure_percent, min_games,
+            ),
             "username": username, "color": color, "max_moves": max_moves,
             "depth": depth,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -789,7 +931,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
         yield {"type": "result", "data": initial_result}
         return
 
-    root, skipped = build_tree(games, max_moves)
+    root, skipped = build_tree(games, max_moves, retirement_months, chess.WHITE if color == "white" else chess.BLACK)
     if not root["games"]:
         raise ValueError("No usable standard chess games found for that player and color.")
 
@@ -804,6 +946,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
     initial_result = {
         "tree": public_tree(root), "selected_games": len(games), "skipped_games": skipped,
         "lines_of_interest": [],
+        "failed_conversions": [],
         "username": username, "color": color, "max_moves": max_moves,
         "depth": depth,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -816,7 +959,9 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
         with chess.engine.SimpleEngine.popen_uci(executable, timeout=30) as engine:
             with CachedEngine(engine, executable) as cached_engine:
                 evaluate_tree(root, cached_engine, chess.WHITE if color == "white" else chess.BLACK,
-                              depth, max_moves, progress=progress, interest=interest)
+                              depth, max_moves, progress=progress, interest=interest, conversion=conversion,
+                              white_advantage=white_advantage, black_advantage=black_advantage,
+                              failure_percent=failure_percent, min_games=min_games, engine_choices=engine_choices)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
@@ -825,13 +970,17 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
     # Cache the analysis for future use
     save_cached_analysis(
         {"tree": root, "skipped_games": skipped, "games_digest": digest},
-        username, color, max_moves, depth, max_games,
+        username, color, max_moves, depth, max_games, engine_choices,
     )
     
     # Send final result with complete analysis (now children is a list)
     final_result = {
         "tree": root, "selected_games": len(games), "skipped_games": skipped,
         "lines_of_interest": lines_of_interest(root),
+        "failed_conversions": failed_conversions(
+            root, chess.WHITE if color == "white" else chess.BLACK,
+            white_advantage, black_advantage, failure_percent, min_games,
+        ),
         "username": username, "color": color, "max_moves": max_moves,
         "depth": depth,
         "generated_at": datetime.now(timezone.utc).isoformat(),
