@@ -454,6 +454,8 @@ function render() {
     boardMessage.textContent = "";
   }
   
+  document.querySelector("#pager-prev").disabled = cursor === 0;
+  document.querySelector("#pager-next").disabled = cursor >= line.length - 1;
   drawBoard(node.fen);
   const score = whiteScore(node.evaluation);
   const whiteShare = 50 + 50 * Math.tanh(score / 400);
@@ -502,6 +504,8 @@ function render() {
     button.addEventListener("click", () => { cursor = index; render(); });
     path.append(button);
   });
+  const current = path.querySelector("[aria-current=step]");
+  path.scrollLeft = current.offsetLeft + current.offsetWidth / 2 - path.clientWidth / 2;
   const body = document.querySelector("#moves");
   body.replaceChildren();
   const children = node.children;
@@ -626,24 +630,28 @@ board.addEventListener("click", event => {
     drawBoard(line[cursor].fen);
   }
 });
+function stepCursor(direction) {
+  const next = cursor + direction;
+  if (next < 0 || next >= line.length) return false;
+  userFocusedBoard = true;
+  cursor = next;
+  render();
+  setTimeout(() => { userFocusedBoard = false; }, 2000);
+  return true;
+}
+
 document.addEventListener("keydown", event => {
   if (document.querySelector("#options-panel").open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest("input, select, textarea, [contenteditable=true]")) return;
-  if (event.key === "ArrowLeft" && cursor > 0) {
-    event.preventDefault();
-    userFocusedBoard = true;
-    cursor--;
-    render();
-    setTimeout(() => { userFocusedBoard = false; }, 2000);
-  } else if (event.key === "ArrowRight" && cursor < line.length - 1) {
-    event.preventDefault();
-    userFocusedBoard = true;
-    cursor++;
-    render();
-    setTimeout(() => { userFocusedBoard = false; }, 2000);
-  }
+  const direction = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+  if (direction && stepCursor(direction)) event.preventDefault();
 });
+document.querySelector("#pager-prev").addEventListener("click", () => stepCursor(-1));
+document.querySelector("#pager-next").addEventListener("click", () => stepCursor(1));
+
+const mobileQuery = window.matchMedia("(max-width: 750px)");
+if (mobileQuery.matches && !form.elements.max_games.value) form.elements.max_games.value = "25";
 
 function updateProgress(event) {
   const fetchBar = document.querySelector("#fetch-progress");
@@ -652,11 +660,11 @@ function updateProgress(event) {
     const fetchLabel = document.querySelector("#fetch-label");
     if (event.total == null) {
       fetchBar.removeAttribute("value");
-      fetchLabel.textContent = "Fetching archive list…";
+      fetchLabel.textContent = event.completed ? `Fetched ${event.completed} games…` : "Fetching archive list…";
     } else {
       fetchBar.max = Math.max(event.total, 1);
       fetchBar.value = event.total ? event.completed : 1;
-      fetchLabel.textContent = `Fetching archives: ${event.completed} of ${event.total}`;
+      fetchLabel.textContent = `Fetching ${form.elements.site.value === "lichess" ? "games" : "archives"}: ${event.completed} of ${event.total}`;
     }
   } else if (event.phase === "prepare") {
     document.querySelector("#analysis-label").textContent = "Preparing games…";
@@ -736,7 +744,7 @@ form.addEventListener("submit", async event => {
   if (optionsPanel.open) optionsPanel.close();
   const values = new FormData(form);
   const payload = {
-    username: values.get("username"), color: values.get("color"),
+    username: values.get("username"), site: values.get("site"), color: values.get("color"),
     max_moves: Number(values.get("max_moves")),
     max_games: values.get("max_games") === "" ? null : Number(values.get("max_games")),
     depth: Number(values.get("depth")),

@@ -1,6 +1,6 @@
 # Chess Mistake Targeter
 
-A local opening explorer for identifying mistakes in a Chess.com player's games. Enter the **player's** username and color; your side is the opposite color. The app fetches public standard-chess games and uses Stockfish evaluations, not game results.
+A local opening explorer for identifying mistakes in a Chess.com or Lichess player's games. Enter the **player's** username and color; your side is the opposite color. The app fetches public standard-chess games and uses Stockfish evaluations, not game results.
 
 ## Run
 
@@ -50,3 +50,5 @@ The **Lines of interest** tab lists recorded sequences where the selected player
 The **Failed conversions** tab lists positions where the selected player had a significant engine advantage but did not win frequently. By default, the advantage must be at least 2 pawns for White or 1 pawn for Black, and at least 25% of a minimum of two finished games must be draws or losses. These thresholds can be adjusted in Options. Games reaching a position by transposition are counted together, each game once; games without a completed PGN result are excluded. Click a line to explore the position.
 
 Engine scores are estimates; depth and the sampled games affect results. Forced mate scores are represented as large centipawn values. The tool does not claim that a line is objectively best or use win/loss percentages.
+
+Choose **Chess.com** or **Lichess** in the Site selector. Lichess games are limited to standard chess. On narrow (mobile) screens the recent-games field defaults to 25 and arrow buttons at the bottom of the screen step through the line.

@@ -1,4 +1,4 @@
-"""Fetch Chess.com games and evaluate their opening tree."""
+"""Fetch Chess.com or Lichess games and evaluate their opening tree."""
 
 import io
 import csv
@@ -6,6 +6,7 @@ import calendar
 import re
 import shutil
 import urllib.error
+import urllib.parse
 import urllib.request
 import json
 from collections import defaultdict
@@ -27,6 +28,37 @@ import chess.pgn
 API = "https://api.chess.com/pub"
 HEADERS = {"User-Agent": "ChessMistakeTargeter/1.0 (local opening analysis)"}
 USERNAME = re.compile(r"^[A-Za-z0-9_-]{1,25}$")
+LICHESS_API = "https://lichess.org/api"
+LICHESS_USERNAME = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
+SITES = ("chess.com", "lichess")
+
+
+def validate_username(username, site="chess.com"):
+    if site == "lichess":
+        if not LICHESS_USERNAME.fullmatch(username):
+            raise ValueError("Enter a valid Lichess username (2-30 letters, numbers, underscores or hyphens).")
+    elif not USERNAME.fullmatch(username):
+        raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
+
+
+def lichess_url(username, color, limit):
+    query = {"color": color, "pgnInJson": "true", "moves": "false", "tags": "false", "clocks": "false",
+             "evals": "false", "opening": "false", "finished": "true"}
+    if limit is not None:
+        query["max"] = limit
+    return f"{LICHESS_API}/games/user/{urllib.parse.quote(username)}?{urllib.parse.urlencode(query)}"
+
+
+def parse_lichess_game(line, username, color):
+    """Convert one Lichess NDJSON game to the Chess.com game shape, or None if unusable."""
+    game = json.loads(line)
+    name = (game.get("players", {}).get(color, {}).get("user") or {}).get("name", "")
+    if game.get("variant") != "standard" or not game.get("pgn") or name.casefold() != username.casefold():
+        return None
+    return {
+        "pgn": game["pgn"], "rules": "chess", "end_time": (game.get("lastMoveAt") or game.get("createdAt", 0)) // 1000,
+        color: {"username": name},
+    }
 ENGINE_CHOICES = 1
 EXCELLENT_MAX_LOSS = 20
 INACCURACY_MAX_LOSS = 100
@@ -34,16 +66,18 @@ MISTAKE_MAX_LOSS = 200
 CACHE_DIR = Path(__file__).parent / "data" / "cache"
 
 
-def cache_key(username, color, limit):
+def cache_key(username, color, limit, site="chess.com"):
     """Generate a cache key for a game fetch."""
     key_str = f"{username}:{color}:{limit or 'unlimited'}"
+    if site != "chess.com":
+        key_str = f"{site}:{key_str}"
     return hashlib.md5(key_str.encode()).hexdigest()
 
 
-def load_cached_games(username, color, limit):
+def load_cached_games(username, color, limit, site="chess.com"):
     """Load cached games if they exist."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{cache_key(username, color, limit)}.json"
+    cache_file = CACHE_DIR / f"{cache_key(username, color, limit, site)}.json"
     if cache_file.exists():
         try:
             with open(cache_file, encoding="utf-8") as f:
@@ -53,10 +87,10 @@ def load_cached_games(username, color, limit):
     return None
 
 
-def save_cached_games(games, username, color, limit):
+def save_cached_games(games, username, color, limit, site="chess.com"):
     """Save games to cache."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{cache_key(username, color, limit)}.json"
+    cache_file = CACHE_DIR / f"{cache_key(username, color, limit, site)}.json"
     temp_file = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE_DIR, delete=False) as f:
@@ -191,16 +225,19 @@ class CachedEngine:
             raise RuntimeError(f"Could not use engine cache: {exc}") from exc
 
 
-def analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
+def analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES, site="chess.com"):
     """Generate a cache key for analysis."""
     key_str = f"analysis-v5:{username}:{color}:{max_moves}:{depth}:{max_games or 'unlimited'}:{engine_choices}"
+    if site != "chess.com":
+        key_str = f"{site}:{key_str}"
     return hashlib.md5(key_str.encode()).hexdigest()
 
 
-def load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
+def load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES,
+                         site="chess.com"):
     """Load cached analysis tree if it exists."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices)}.json"
+    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices, site)}.json"
     if cache_file.exists():
         try:
             with open(cache_file, encoding="utf-8") as f:
@@ -211,10 +248,11 @@ def load_cached_analysis(username, color, max_moves, depth, max_games, engine_ch
     return None
 
 
-def save_cached_analysis(root, username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES):
+def save_cached_analysis(root, username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES,
+                         site="chess.com"):
     """Save analyzed tree to cache."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices)}.json"
+    cache_file = CACHE_DIR / f"{analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices, site)}.json"
     temp_file = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE_DIR, delete=False) as f:
@@ -237,6 +275,29 @@ def games_digest(games):
     return digest.hexdigest()
 
 
+def fetch_lichess_games(username, color, limit, progress=None):
+    request = urllib.request.Request(
+        lichess_url(username, color, limit), headers={**HEADERS, "Accept": "application/x-ndjson"})
+    games = []
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            for line in response:
+                if not line.strip():
+                    continue
+                game = parse_lichess_game(line, username, color)
+                if game is not None:
+                    games.append(game)
+                if progress:
+                    progress("fetch", len(games), limit)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise ValueError("Lichess user not found.") from exc
+        raise RuntimeError(f"Lichess returned HTTP {exc.code}.") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Could not reach Lichess: {exc}") from exc
+    return games
+
+
 def get_json(url):
     request = urllib.request.Request(url, headers=HEADERS)
     try:
@@ -250,14 +311,19 @@ def get_json(url):
         raise RuntimeError(f"Could not reach Chess.com: {exc}") from exc
 
 
-def fetch_games(username, color, limit, progress=None):
+def fetch_games(username, color, limit, progress=None, site="chess.com"):
     # Try to load from cache first
-    cached = load_cached_games(username, color, limit)
+    cached = load_cached_games(username, color, limit, site)
     if cached is not None:
         if progress:
             progress("fetch", 1, 1)
         return cached
-    
+
+    if site == "lichess":
+        selected = fetch_lichess_games(username, color, limit, progress)
+        save_cached_games(selected, username, color, limit, site)
+        return selected
+
     archives = get_json(f"{API}/player/{username}/games/archives")["archives"]
     fetch_key = cache_key(username, color, limit)
     selected = []
@@ -908,15 +974,14 @@ def find_engine():
 
 def analyze(username, color, max_moves, max_games, depth, progress=None, retirement_months=6,
             white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
-            engine_choices=ENGINE_CHOICES, interest_options=None):
-    if not USERNAME.fullmatch(username):
-        raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
+            engine_choices=ENGINE_CHOICES, interest_options=None, site="chess.com"):
+    validate_username(username, site)
     if progress:
         progress("fetch", 0, None)
-        games = fetch_games(username, color, max_games, progress=progress)
+        games = fetch_games(username, color, max_games, progress=progress, site=site)
         progress("prepare", 0, None)
     else:
-        games = fetch_games(username, color, max_games)
+        games = fetch_games(username, color, max_games, site=site)
     root, skipped = build_tree(games, max_moves, retirement_months, chess.WHITE if color == "white" else chess.BLACK)
     if not root["games"]:
         raise ValueError("No usable standard chess games found for that player and color.")
@@ -944,18 +1009,17 @@ def analyze(username, color, max_moves, max_games, depth, progress=None, retirem
 def analyze_with_streaming(username, color, max_moves, max_games, depth, progress=None, interest=None,
                            conversion=None, retirement_months=6, white_advantage=2.0, black_advantage=1.0,
                            failure_percent=25.0, min_games=2, engine_choices=ENGINE_CHOICES,
-                           interest_options=None):
+                           interest_options=None, site="chess.com"):
     """Analyze games and yield partial results as analysis progresses."""
-    if not USERNAME.fullmatch(username):
-        raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
+    validate_username(username, site)
     if progress:
         progress("fetch", 0, None)
-        games = fetch_games(username, color, max_games, progress=progress)
+        games = fetch_games(username, color, max_games, progress=progress, site=site)
         progress("prepare", 0, None)
     else:
-        games = fetch_games(username, color, max_games)
+        games = fetch_games(username, color, max_games, site=site)
     digest = games_digest(games)
-    cached_analysis = load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices)
+    cached_analysis = load_cached_analysis(username, color, max_moves, depth, max_games, engine_choices, site)
     if cached_analysis and cached_analysis.get("games_digest") == digest:
         root = cached_analysis["tree"]
         update_retirement(root, retirement_months)
@@ -1014,7 +1078,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
     # Cache the analysis for future use
     save_cached_analysis(
         {"tree": root, "skipped_games": skipped, "games_digest": digest},
-        username, color, max_moves, depth, max_games, engine_choices,
+        username, color, max_moves, depth, max_games, engine_choices, site,
     )
     
     # Send final result with complete analysis (now children is a list)

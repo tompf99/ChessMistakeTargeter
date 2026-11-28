@@ -23,12 +23,29 @@ def emit(request_id, kind, **values):
     js.emitEvent(request_id, json.dumps({"type": kind, **values}))
 
 
-async def fetch_games(username, color, limit, progress):
-    key = f"games:{analyzer.cache_key(username, color, limit)}"
+async def fetch_lichess_games(username, color, limit, progress):
+    text = await js.fetchNdjson(analyzer.lichess_url(username, color, limit))
+    selected = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        game = analyzer.parse_lichess_game(line, username, color)
+        if game is not None:
+            selected.append(game)
+            progress("fetch", len(selected), limit)
+    return selected
+
+
+async def fetch_games(username, color, limit, progress, site="chess.com"):
+    key = f"games:{analyzer.cache_key(username, color, limit, site)}"
     cached = await cache_get(key)
     if cached is not None:
         progress("fetch", 1, 1)
         return cached
+    if site == "lichess":
+        selected = await fetch_lichess_games(username, color, limit, progress)
+        await cache_put(key, selected)
+        return selected
     archives = json.loads(await js.fetchJson(f"{analyzer.API}/player/{username}/games/archives"))["archives"]
     progress("fetch", 0, len(archives))
     selected = []
@@ -109,6 +126,10 @@ def options(data):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= maximum:
             raise ValueError(f"{key} must be a number between 0.01 and {maximum}.")
         result[key] = value
+    site = data.get("site", "chess.com")
+    if site not in analyzer.SITES:
+        raise ValueError("site must be chess.com or lichess.")
+    result["site"] = site
     level = data.get("interest_mistake_level", "Mistake")
     if level not in ("Mistake", "Blunder"):
         raise ValueError("interest_mistake_level must be Mistake or Blunder.")
@@ -129,8 +150,10 @@ async def analyze(request_id, data):
     if not isinstance(username, str):
         raise ValueError("Username must be text.")
     username = username.strip()
-    if not analyzer.USERNAME.fullmatch(username):
-        raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
+    site = data.get("site", "chess.com")
+    if site not in analyzer.SITES:
+        raise ValueError("site must be chess.com or lichess.")
+    analyzer.validate_username(username, site)
     if color not in ("white", "black"):
         raise ValueError("Choose white or black for the player.")
     max_moves = integer(data, "max_moves", 10, 1, 30)
@@ -142,11 +165,11 @@ async def analyze(request_id, data):
     player_color = chess.WHITE if color == "white" else chess.BLACK
     progress = lambda phase, completed, total: emit(request_id, "progress", phase=phase, completed=completed, total=total)
     progress("fetch", 0, None)
-    games = await fetch_games(username, color, max_games, progress)
+    games = await fetch_games(username, color, max_games, progress, site)
     progress("prepare", 0, None)
     digest = analyzer.games_digest(games)
     cache_key = "analysis:stockfish-19.0.1-lite-single:" + analyzer.analysis_cache_key(
-        username, color, max_moves, depth, max_games, settings["engine_choices"]
+        username, color, max_moves, depth, max_games, settings["engine_choices"], site
     )
     cached = await cache_get(cache_key)
     if cached and cached["games_digest"] == digest:
@@ -166,7 +189,7 @@ async def analyze(request_id, data):
             root, player_color, depth, max_moves, progress=progress,
             interest=lambda item: emit(request_id, "interest", data=item),
             conversion=lambda item: emit(request_id, "conversion", data=item),
-            **{key: value for key, value in settings.items() if key != "retirement_months"},
+            **{key: value for key, value in settings.items() if key not in ("retirement_months", "site")},
         )
         await cache_put(cache_key, {"tree": root, "skipped_games": skipped, "games_digest": digest})
     result = {

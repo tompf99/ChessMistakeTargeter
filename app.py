@@ -52,6 +52,13 @@ def analysis_arguments(data):
     )
 
 
+def site(data):
+    value = data.get("site", "chess.com")
+    if value not in ("chess.com", "lichess"):
+        raise ValueError("site must be chess.com or lichess.")
+    return value
+
+
 def interest_options(data, number):
     level = data.get("interest_mistake_level", "Mistake")
     if level not in ("Mistake", "Blunder"):
@@ -78,6 +85,7 @@ def analysis_options(data):
         "failure_percent": number("failure_percent", 25, 0.01, 100),
         "min_games": integer(data, "min_games", 2, 2, 1000000),
         "engine_choices": integer(data, "engine_choices", 1, 1, 218),
+        "site": site(data),
         "interest_options": interest_options(data, number),
     }
 

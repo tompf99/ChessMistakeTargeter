@@ -12,7 +12,10 @@
       <h1>Chess Mistake Targeter</h1>
     </header>
     <form id="form">
-      <label>Chess.com username <input name="username" value="thomasdanielpfeifer" required maxlength="25" autocomplete="off"></label>
+      <label>Site
+        <select name="site"><option value="chess.com">Chess.com</option><option value="lichess">Lichess</option></select>
+      </label>
+      <label>Username <input name="username" value="thomasdanielpfeifer" required maxlength="30" autocomplete="off"></label>
       <label>Player's color
         <select name="color"><option value="white">White</option><option value="black">Black</option></select>
       </label>
@@ -101,6 +104,10 @@
           </div>
           <p id="empty" hidden>No moves to show at this position.</p>
         </div>
+      </div>
+      <div class="pager">
+        <button id="pager-prev" type="button" aria-label="Previous move">←</button>
+        <button id="pager-next" type="button" aria-label="Next move">→</button>
       </div>
       </div>
       <div id="interest" role="tabpanel" aria-labelledby="interest-tab" hidden>

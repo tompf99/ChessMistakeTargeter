@@ -8,11 +8,12 @@ from contextlib import closing
 from unittest.mock import patch
 from pathlib import Path
 
+import json
 import chess
 import chess.engine
 
 import analyzer
-from analyzer import CachedEngine, build_tree, cache_connection, classify_move, evaluate_position, evaluate_tree, explore_move, failed_conversions, fetch_games, lines_of_interest, retirement_cutoff
+from analyzer import CachedEngine, build_tree, cache_connection, classify_move, evaluate_position, evaluate_tree, explore_move, failed_conversions, fetch_games, lichess_url, lines_of_interest, parse_lichess_game, retirement_cutoff
 from app import app
 
 
@@ -139,6 +140,16 @@ class AnalyzerTests(unittest.TestCase):
         found = failed_conversions(tree, chess.WHITE)
         self.assertEqual(len(found), 1)
         self.assertEqual((found[0]["games"], found[0]["not_won"], found[0]["failure_percent"]), (2, 1, 50))
+
+    def test_lichess_games_are_converted_and_filtered(self):
+        raw = {"variant": "standard", "pgn": "1. e4 e5 *", "lastMoveAt": 5000,
+               "players": {"white": {"user": {"name": "Alice"}}, "black": {"user": {"name": "Bob"}}}}
+        self.assertEqual(parse_lichess_game(json.dumps(raw), "alice", "white"), {
+            "pgn": "1. e4 e5 *", "rules": "chess", "end_time": 5, "white": {"username": "Alice"}})
+        self.assertIsNone(parse_lichess_game(json.dumps({**raw, "variant": "crazyhouse"}), "alice", "white"))
+        self.assertIsNone(parse_lichess_game(json.dumps(raw), "alice", "black"))
+        self.assertIn("/games/user/Alice?color=white&", lichess_url("Alice", "white", 25))
+        self.assertIn("max=25", lichess_url("Alice", "white", 25))
 
     def test_lines_of_interest_require_recorded_mistake_good_reply_and_favorable_score(self):
         def node(uci, move, status, player_move, evaluation, children=None, games=1):

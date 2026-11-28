@@ -40,6 +40,15 @@ self.fetchJson = async url => {
   return response.text();
 };
 
+self.fetchNdjson = async url => {
+  const response = await fetch(url, {headers: {Accept: "application/x-ndjson"}});
+  if (!response.ok) {
+    if (response.status === 404) throw new Error("Lichess user not found.");
+    throw new Error(`Lichess returned HTTP ${response.status}.`);
+  }
+  return response.text();
+};
+
 self.emitEvent = (id, event) => self.postMessage({id, event: JSON.parse(event)});
 
 let engine;
