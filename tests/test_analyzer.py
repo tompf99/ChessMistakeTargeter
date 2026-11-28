@@ -160,7 +160,8 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(result[0]["games"], 3)
         self.assertEqual(result[0]["evaluation"], -50)
         good["retired"] = True
-        self.assertEqual(lines_of_interest({"children": [mistake]}), [])
+        fallback = lines_of_interest({"children": [mistake]})
+        self.assertEqual([item["worst_position"] for item in fallback], [True])
         good["retired"] = False
         mistake["retired"] = True
         self.assertEqual(lines_of_interest({"children": [mistake]}), [])

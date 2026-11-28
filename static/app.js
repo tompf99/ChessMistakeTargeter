@@ -300,7 +300,9 @@ function renderInterest(items) {
       showTab("explorer");
       render();
     });
-    row.insertCell().append(button);
+    const lineCell = row.insertCell();
+    lineCell.append(button);
+    if (item.worst_position) lineCell.append(" (worst position)");
     const date = item.last_played ? new Date(item.last_played * 1000).toISOString().slice(0, 10) : "—";
     for (const value of [item.games, date, displayScore(whiteScore(item.evaluation))]) {
       row.insertCell().textContent = value;
@@ -743,7 +745,11 @@ form.addEventListener("submit", async event => {
     white_advantage: Number(values.get("white_advantage")),
     black_advantage: Number(values.get("black_advantage")),
     failure_percent: Number(values.get("failure_percent")),
-    min_games: Number(values.get("min_games"))
+    min_games: Number(values.get("min_games")),
+    interest_mistake_level: values.get("interest_mistake_level"),
+    interest_min_advantage: Number(values.get("interest_min_advantage")),
+    interest_min_games: Number(values.get("interest_min_games")),
+    interest_max_lines: Number(values.get("interest_max_lines"))
   };
   const submit = form.querySelector('button[type="submit"]');
   submit.disabled = true;

@@ -52,6 +52,18 @@ def analysis_arguments(data):
     )
 
 
+def interest_options(data, number):
+    level = data.get("interest_mistake_level", "Mistake")
+    if level not in ("Mistake", "Blunder"):
+        raise ValueError("interest_mistake_level must be Mistake or Blunder.")
+    return {
+        "min_games": integer(data, "interest_min_games", 1, 1, 1000000),
+        "mistake_level": level,
+        "min_advantage": number("interest_min_advantage", 0, 0, 100),
+        "max_lines": integer(data, "interest_max_lines", 0, 0, 10000),
+    }
+
+
 def analysis_options(data):
     def number(key, default, minimum, maximum):
         value = data.get(key, default)
@@ -66,6 +78,7 @@ def analysis_options(data):
         "failure_percent": number("failure_percent", 25, 0.01, 100),
         "min_games": integer(data, "min_games", 2, 2, 1000000),
         "engine_choices": integer(data, "engine_choices", 1, 1, 218),
+        "interest_options": interest_options(data, number),
     }
 
 

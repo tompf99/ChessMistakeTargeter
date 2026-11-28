@@ -43,6 +43,13 @@
             <label>Retirement protection (months) <input name="retirement_months" type="number" min="0" max="120" value="6" required></label>
           </section>
           <section class="option-group">
+            <h2>Lines of interest</h2>
+            <label>Player mistake level <select name="interest_mistake_level"><option value="Mistake">Mistake or worse</option><option value="Blunder">Blunder only</option></select></label>
+            <label>Minimum advantage for us (pawns) <input name="interest_min_advantage" type="number" min="0" max="100" step="0.01" value="0" required></label>
+            <label>Minimum games on line <input name="interest_min_games" type="number" min="1" max="1000000" value="1" required></label>
+            <label>Maximum lines (0 = unlimited) <input name="interest_max_lines" type="number" min="0" max="10000" value="0" required></label>
+          </section>
+          <section class="option-group">
             <h2>Failed conversions</h2>
             <label>White advantage (pawns) <input name="white_advantage" type="number" min="0.01" max="100" step="0.01" value="2" required></label>
             <label>Black advantage (pawns) <input name="black_advantage" type="number" min="0.01" max="100" step="0.01" value="1" required></label>
@@ -97,7 +104,7 @@
       </div>
       </div>
       <div id="interest" role="tabpanel" aria-labelledby="interest-tab" hidden>
-        <div class="interest-heading">Recorded lines <span class="help"><button type="button" class="help-button" aria-label="Lines of interest help" aria-describedby="interest-help">?</button><span id="interest-help" role="tooltip">The player made a mistake or blunder, all our moves were Book or Excellent, and a recorded reply left the evaluation in our favor. Lines containing retired moves are excluded. Counts and dates are for the exact recorded line.</span></span></div>
+        <div class="interest-heading">Recorded lines <span class="help"><button type="button" class="help-button" aria-label="Lines of interest help" aria-describedby="interest-help">?</button><span id="interest-help" role="tooltip">The player made a mistake or blunder, all our moves were Book or Excellent, and a recorded reply left the evaluation in our favor. Lines containing retired moves are excluded. Counts and dates are for the exact recorded line. If nothing qualifies, the worst position the player reached is shown.</span></span></div>
         <div class="table-wrap"><table><thead><tr><th>Line</th><th>Games</th><th>Last played</th><th>Eval</th></tr></thead><tbody id="interest-lines"></tbody></table></div>
         <p id="interest-empty" hidden>No matching recorded lines.</p>
       </div>

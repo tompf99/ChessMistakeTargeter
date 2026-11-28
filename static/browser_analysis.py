@@ -109,6 +109,18 @@ def options(data):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= maximum:
             raise ValueError(f"{key} must be a number between 0.01 and {maximum}.")
         result[key] = value
+    level = data.get("interest_mistake_level", "Mistake")
+    if level not in ("Mistake", "Blunder"):
+        raise ValueError("interest_mistake_level must be Mistake or Blunder.")
+    advantage = data.get("interest_min_advantage", 0)
+    if isinstance(advantage, bool) or not isinstance(advantage, (int, float)) or not 0 <= advantage <= 100:
+        raise ValueError("interest_min_advantage must be a number between 0 and 100.")
+    result["interest_options"] = {
+        "min_games": integer(data, "interest_min_games", 1, 1, 1000000),
+        "mistake_level": level,
+        "min_advantage": advantage,
+        "max_lines": integer(data, "interest_max_lines", 0, 0, 10000),
+    }
     return result
 
 
@@ -159,7 +171,7 @@ async def analyze(request_id, data):
         await cache_put(cache_key, {"tree": root, "skipped_games": skipped, "games_digest": digest})
     result = {
         "tree": root, "selected_games": len(games), "skipped_games": skipped,
-        "lines_of_interest": analyzer.lines_of_interest(root),
+        "lines_of_interest": analyzer.lines_of_interest(root, settings["interest_options"]),
         "failed_conversions": analyzer.failed_conversions(
             root, player_color, settings["white_advantage"], settings["black_advantage"],
             settings["failure_percent"], settings["min_games"],

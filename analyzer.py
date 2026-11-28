@@ -502,17 +502,51 @@ def classify_move(loss, is_book=False):
     return "Blunder"
 
 
-def interest_step(child, route, saw_mistake, replied):
+DEFAULT_INTEREST_OPTIONS = {"min_games": 1, "mistake_level": "Mistake", "min_advantage": 0.0, "max_lines": 0}
+
+
+def interest_settings(options=None):
+    return {**DEFAULT_INTEREST_OPTIONS, **(options or {})}
+
+
+def interest_step(child, route, saw_mistake, replied, options=None):
     if not child["path_games"] or child.get("retired"):
         return None
     if not child["player_move"] and child["status"] not in ("Book", "Excellent"):
         return None
-    mistake = child["player_move"] and child["status"] in ("Mistake", "Blunder")
+    mistake_statuses = ("Blunder",) if interest_settings(options)["mistake_level"] == "Blunder" else ("Mistake", "Blunder")
+    mistake = child["player_move"] and child["status"] in mistake_statuses
     return (
         route + [child],
         saw_mistake or mistake,
         replied or (saw_mistake and not child["player_move"]),
     )
+
+
+def interest_qualifies(child, options=None):
+    settings = interest_settings(options)
+    return (child["path_games"] >= settings["min_games"]
+            and child["evaluation"] < -settings["min_advantage"] * 100)
+
+
+def worst_position(root):
+    """The recorded position with the lowest evaluation for the player."""
+    best = None
+
+    def walk(node, path):
+        nonlocal best
+        for child in node["children"]:
+            if not child["path_games"] or child.get("retired"):
+                continue
+            route = path + [child]
+            if child["evaluation"] is not None:
+                key = (child["evaluation"], -child["path_games"], -child["path_last_played"])
+                if best is None or key < best[0]:
+                    best = (key, route)
+            walk(child, route)
+
+    walk(root, [])
+    return None if best is None else {**interest_entry(best[1]), "worst_position": True}
 
 
 def interest_entry(path):
@@ -578,10 +612,11 @@ def update_retirement(root, months):
 
 def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
                   conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
-                  engine_choices=ENGINE_CHOICES):
+                  engine_choices=ENGINE_CHOICES, interest_options=None):
     """Scores and swings are always from the chosen player's perspective."""
     steps = evaluate_tree_steps(root, player_color, depth, max_moves, start_ply, progress, interest, conversion,
-                                white_advantage, black_advantage, failure_percent, min_games, engine_choices)
+                                white_advantage, black_advantage, failure_percent, min_games, engine_choices,
+                                interest_options)
     try:
         request = next(steps)
     except StopIteration:
@@ -600,7 +635,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
 
 def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
                         conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
-                        engine_choices=ENGINE_CHOICES):
+                        engine_choices=ENGINE_CHOICES, interest_options=None):
     """Yield engine searches so the same analysis can use synchronous or asynchronous engines."""
     cache = {}
     analysis = root.pop("_analysis", {"edge_stats": {}, "position_stats": {}})
@@ -759,10 +794,10 @@ def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progr
             child = next(child for child in node["children"] if child["uci"] == uci)
             route += (child["move"],)
             if interest_state is not None:
-                interest_state = interest_step(child, *interest_state)
+                interest_state = interest_step(child, *interest_state, interest_options)
                 if interest_state is not None and interest_state[1] and interest_state[2]:
                     child["evaluation"] = yield from score(child["fen"])
-                    if child["evaluation"] < 0:
+                    if interest_qualifies(child, interest_options):
                         if id(child) not in announced:
                             interest(interest_entry(interest_state[0]))
                             announced.add(id(child))
@@ -783,23 +818,30 @@ def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progr
     remove_internal_fields(root)
 
 
-def lines_of_interest(root):
-    """Find recorded lines with a player mistake and an effective recorded reply."""
+def lines_of_interest(root, options=None):
+    """Find recorded lines with a player mistake and an effective recorded reply.
+
+    Always returns at least one line: the worst recorded position when nothing else qualifies.
+    """
     lines = []
 
     def walk(node, route, saw_mistake=False, replied=False):
         for child in node["children"]:
-            state = interest_step(child, route, saw_mistake, replied)
+            state = interest_step(child, route, saw_mistake, replied, options)
             if state is None:
                 continue
             path, has_mistake, has_reply = state
-            if has_mistake and has_reply and child["evaluation"] < 0:
+            if has_mistake and has_reply and interest_qualifies(child, options):
                 lines.append(interest_entry(path))
             else:
                 walk(child, path, has_mistake, has_reply)
 
     walk(root, [])
-    return sorted(lines, key=lambda item: (-item["games"], -item["last_played"], item["line"]))
+    lines.sort(key=lambda item: (-item["games"], -item["last_played"], item["line"]))
+    limit = interest_settings(options)["max_lines"]
+    if limit:
+        lines = lines[:limit]
+    return lines or [item for item in [worst_position(root)] if item]
 
 
 def explore_move(fen, uci, color, depth, max_moves, engine_choices=ENGINE_CHOICES):
@@ -866,7 +908,7 @@ def find_engine():
 
 def analyze(username, color, max_moves, max_games, depth, progress=None, retirement_months=6,
             white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
-            engine_choices=ENGINE_CHOICES):
+            engine_choices=ENGINE_CHOICES, interest_options=None):
     if not USERNAME.fullmatch(username):
         raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
     if progress:
@@ -881,14 +923,14 @@ def analyze(username, color, max_moves, max_games, depth, progress=None, retirem
     try:
         with chess.engine.SimpleEngine.popen_uci(find_engine(), timeout=30) as engine:
             evaluate_tree(root, engine, chess.WHITE if color == "white" else chess.BLACK, depth, max_moves,
-                          progress=progress, engine_choices=engine_choices)
+                          progress=progress, engine_choices=engine_choices, interest_options=interest_options)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
         raise RuntimeError(f"Chess engine failed: {exc}") from exc
     return {
         "tree": root, "selected_games": len(games), "skipped_games": skipped,
-        "lines_of_interest": lines_of_interest(root),
+        "lines_of_interest": lines_of_interest(root, interest_options),
         "failed_conversions": failed_conversions(
             root, chess.WHITE if color == "white" else chess.BLACK,
             white_advantage, black_advantage, failure_percent, min_games,
@@ -901,7 +943,8 @@ def analyze(username, color, max_moves, max_games, depth, progress=None, retirem
 
 def analyze_with_streaming(username, color, max_moves, max_games, depth, progress=None, interest=None,
                            conversion=None, retirement_months=6, white_advantage=2.0, black_advantage=1.0,
-                           failure_percent=25.0, min_games=2, engine_choices=ENGINE_CHOICES):
+                           failure_percent=25.0, min_games=2, engine_choices=ENGINE_CHOICES,
+                           interest_options=None):
     """Analyze games and yield partial results as analysis progresses."""
     if not USERNAME.fullmatch(username):
         raise ValueError("Enter a valid Chess.com username (1-25 letters, numbers, underscores or hyphens).")
@@ -919,7 +962,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
         skipped = cached_analysis["skipped_games"]
         initial_result = {
             "tree": root, "selected_games": len(games), "skipped_games": skipped,
-            "lines_of_interest": lines_of_interest(root),
+            "lines_of_interest": lines_of_interest(root, interest_options),
             "failed_conversions": failed_conversions(
                 root, chess.WHITE if color == "white" else chess.BLACK,
                 white_advantage, black_advantage, failure_percent, min_games,
@@ -961,7 +1004,8 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
                 evaluate_tree(root, cached_engine, chess.WHITE if color == "white" else chess.BLACK,
                               depth, max_moves, progress=progress, interest=interest, conversion=conversion,
                               white_advantage=white_advantage, black_advantage=black_advantage,
-                              failure_percent=failure_percent, min_games=min_games, engine_choices=engine_choices)
+                              failure_percent=failure_percent, min_games=min_games, engine_choices=engine_choices,
+                              interest_options=interest_options)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
@@ -976,7 +1020,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
     # Send final result with complete analysis (now children is a list)
     final_result = {
         "tree": root, "selected_games": len(games), "skipped_games": skipped,
-        "lines_of_interest": lines_of_interest(root),
+        "lines_of_interest": lines_of_interest(root, interest_options),
         "failed_conversions": failed_conversions(
             root, chess.WHITE if color == "white" else chess.BLACK,
             white_advantage, black_advantage, failure_percent, min_games,
