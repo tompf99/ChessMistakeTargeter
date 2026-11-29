@@ -9,7 +9,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, render_template, request
 
-from analyzer import analyze, evaluate_position, explore_move, opening_book
+from analyzer import analyze, evaluate_position, explore_move
 
 app = Flask(__name__)
 CACHE_DIR = Path(__file__).parent / "data" / "cache"
@@ -218,17 +218,6 @@ def position():
         return jsonify(error=str(exc)), 400
     except RuntimeError as exc:
         return jsonify(error=str(exc)), 502
-
-
-@app.post("/api/opening-book")
-def book():
-    try:
-        data = request.get_json()
-        if not isinstance(data, dict):
-            raise ValueError("Expected a JSON object.")
-        return jsonify(opening_book(data.get("fen")))
-    except ValueError as exc:
-        return jsonify(error=str(exc)), 400
 
 
 if __name__ == "__main__":

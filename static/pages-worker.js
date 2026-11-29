@@ -140,7 +140,6 @@ const ready = (async () => {
   for (const name of ["a", "b", "c", "d", "e"]) {
     pyodide.FS.writeFile(`/app/data/openings/${name}.tsv`, await loadText(new URL(`../data/openings/${name}.tsv`, base)));
   }
-  pyodide.FS.writeFile("/app/data/openings/commentary.json", await loadText(new URL("../data/openings/commentary.json", base)));
   pyodide.runPython("import sys\nsys.path[:0] = ['/app', '/app/chess.zip']\nfrom browser_analysis import handle");
   return pyodide;
 })();

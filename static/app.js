@@ -15,7 +15,6 @@ const focusInFlight = new Set();
 let focusDepths = new WeakMap();
 let focusFailures = new WeakSet();
 let recordedPositions = new Map();
-const openingBooks = new Map();
 
 const pieces = {
   K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
@@ -330,62 +329,6 @@ function positionKey(fen) {
   return fen.split(" ").slice(0, 4).join(" ");
 }
 
-function renderOpeningBook(node) {
-  const container = document.querySelector("#opening-book");
-  container.replaceChildren();
-  const key = positionKey(node.fen);
-  let entry = openingBooks.get(key);
-  if (!entry) {
-    entry = {loading: true};
-    openingBooks.set(key, entry);
-    apiFetch("/api/opening-book", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({fen: node.fen})
-    }).then(async response => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load opening moves.");
-      openingBooks.set(key, {data});
-    }).catch(error => {
-      openingBooks.set(key, {error: error.message});
-    }).finally(() => {
-      if (!results.hidden && line[cursor] && positionKey(line[cursor].fen) === key) {
-        renderOpeningBook(line[cursor]);
-      }
-    });
-  }
-  if (entry.loading) {
-    container.textContent = "Loading opening moves…";
-  } else if (entry.error) {
-    container.textContent = `Opening moves unavailable: ${entry.error}`;
-  } else {
-    const {moves, commentary} = entry.data;
-    if (commentary) {
-      const note = document.createElement("p");
-      note.textContent = `${commentary.text} `;
-      const source = document.createElement("a");
-      source.href = commentary.url;
-      source.textContent = `Wikipedia: ${commentary.source}`;
-      const license = document.createElement("a");
-      license.href = "https://creativecommons.org/licenses/by-sa/4.0/";
-      license.textContent = "CC BY-SA 4.0";
-      note.append(source, " (adapted; ", license, ")");
-      container.append(note);
-    }
-    if (moves.length) {
-      const label = document.createElement("p");
-      label.append("Lichess opening continuations: ");
-      for (const move of moves) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = move.san;
-        button.addEventListener("click", () => movePiece(move.uci.slice(0, 2), move.uci.slice(2, 4)));
-        label.append(button, " ");
-      }
-      container.append(label);
-    }
-  }
-}
-
 function indexRecordedPositions(root) {
   const index = new Map();
   const pending = [root];
@@ -528,7 +471,6 @@ function render() {
   const openingName = line.slice(0, cursor + 1).reverse().find(step => step.opening_name)?.opening_name;
   opening.textContent = openingName ? `Opening: ${openingName}` : "";
   opening.hidden = !openingName;
-  renderOpeningBook(node);
   const transpositions = document.querySelector("#transpositions");
   transpositions.replaceChildren();
   transpositions.hidden = node.transpositions.length === 0;

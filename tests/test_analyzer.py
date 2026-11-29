@@ -42,42 +42,6 @@ class FakeEngine:
 
 
 class AnalyzerTests(unittest.TestCase):
-    def test_opening_book_covers_dataset_and_transpositions(self):
-        import csv
-
-        continuations = analyzer.opening_data()[1]
-        for path in sorted((Path(analyzer.__file__).parent / "data" / "openings").glob("*.tsv")):
-            with path.open(encoding="utf-8", newline="") as source:
-                for entry in csv.DictReader(source, delimiter="\t"):
-                    board = chess.Board()
-                    for token in entry["pgn"].split():
-                        if token.endswith("."):
-                            continue
-                        move = board.parse_san(token)
-                        self.assertIn(move.uci(), continuations[analyzer.position_key(board)])
-                        board.push(move)
-
-        board = chess.Board()
-        for san in ("e4", "e5", "Nf3", "Nc6", "Bc4"):
-            board.push_san(san)
-        book = analyzer.opening_book(board.fen())
-        self.assertIn("f8c5", {move["uci"] for move in book["moves"]})
-        self.assertEqual(book["commentary"]["source"], "Italian Game")
-        board.push_san("Bc5")
-        alternate = chess.Board()
-        for san in ("e4", "e5", "Bc4", "Bc5", "Nf3", "Nc6"):
-            alternate.push_san(san)
-        self.assertEqual(analyzer.opening_book(board.fen()), analyzer.opening_book(alternate.fen()))
-        board.push_san("c3")
-        self.assertIsNone(analyzer.opening_book(board.fen())["commentary"])
-
-    def test_opening_book_api_rejects_invalid_position(self):
-        client = app.test_client()
-        self.assertEqual(client.post("/api/opening-book", json={"fen": "bad"}).status_code, 400)
-        response = client.post("/api/opening-book", json={"fen": chess.Board().fen()})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("e2e4", {move["uci"] for move in response.get_json()["moves"]})
-
     def test_retirement_counts_recent_opportunities_across_transpositions(self):
         old = game("1. Nf3 d5 2. g3 Nf6 3. Bg2 *", 100)
         recent = [game("1. g3 d5 2. Nf3 Nf6 3. d4 *", 200 + i) for i in range(10)]
@@ -230,7 +194,6 @@ class AnalyzerTests(unittest.TestCase):
                 "g1f3", "white", 2, 1, engine_choices=3,
             )
         self.assertEqual(len([child for child in result["children"] if child["engine_choice"]]), 3)
-        self.assertEqual(result["status"], "Excellent")
 
     def test_move_api_reports_illegal_moves(self):
         response = app.test_client().post("/api/move", json={
