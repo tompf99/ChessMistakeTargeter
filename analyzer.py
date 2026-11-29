@@ -411,9 +411,8 @@ def position_key(board):
 
 
 @lru_cache(maxsize=1)
-def opening_data():
+def opening_positions():
     positions = {}
-    continuations = defaultdict(dict)
     directory = Path(__file__).parent / "data" / "openings"
     for volume in "abcde":
         with (directory / f"{volume}.tsv").open(encoding="utf-8", newline="") as source:
@@ -421,42 +420,9 @@ def opening_data():
                 board = chess.Board()
                 for token in entry["pgn"].split():
                     if not token.endswith("."):
-                        move = board.parse_san(token)
-                        continuations[position_key(board)][move.uci()] = board.san(move)
-                        board.push(move)
+                        board.push_san(token)
                 positions[position_key(board)] = entry["name"]
-    notes = {}
-    with (directory / "commentary.json").open(encoding="utf-8") as source:
-        for entry in json.load(source):
-            board = chess.Board()
-            for san in entry["moves"]:
-                board.push_san(san)
-            notes[position_key(board)] = {
-                "text": entry["text"], "source": entry["source"], "url": entry["url"]
-            }
-    return positions, continuations, notes
-
-
-def opening_positions():
-    return opening_data()[0]
-
-
-def opening_book(fen):
-    if not isinstance(fen, str):
-        raise ValueError("Position must be text.")
-    try:
-        board = chess.Board(fen)
-    except ValueError as exc:
-        raise ValueError("Invalid position.") from exc
-    if not board.is_valid():
-        raise ValueError("Invalid position.")
-    _, continuations, notes = opening_data()
-    key = position_key(board)
-    moves = continuations.get(key, {})
-    return {
-        "moves": [{"uci": uci, "san": san} for uci, san in sorted(moves.items(), key=lambda item: item[1])],
-        "commentary": notes.get(key),
-    }
+    return positions
 
 
 def format_line(moves):
@@ -970,8 +936,6 @@ def explore_move(fen, uci, color, depth, max_moves, engine_choices=ENGINE_CHOICE
     except (chess.engine.EngineError, OSError, TimeoutError) as exc:
         raise RuntimeError(f"Chess engine failed: {exc}") from exc
     selected["games"] = 0
-    if selected["status"] == "Book":
-        selected["status"] = classify_move(selected["loss"])
     return selected
 
 
