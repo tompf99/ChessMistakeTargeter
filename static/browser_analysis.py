@@ -260,6 +260,8 @@ async def move(data):
                    max(max_moves, board.ply() // 2 + 1), start_ply=board.ply() - 1,
                    engine_choices=engine_choices)
     selected["games"] = 0
+    if selected["status"] == "Book":
+        selected["status"] = analyzer.classify_move(selected["loss"])
     return selected
 
 
@@ -274,6 +276,8 @@ async def handle(request_id, endpoint, payload):
             emit(request_id, "result", data=await position(data))
         elif endpoint == "/api/move":
             emit(request_id, "result", data=await move(data))
+        elif endpoint == "/api/opening-book":
+            emit(request_id, "result", data=analyzer.opening_book(data.get("fen")))
         else:
             raise ValueError("Unknown request.")
     except Exception as exc:
