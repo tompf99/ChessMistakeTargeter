@@ -36,6 +36,25 @@ class BrowserServices:
 
 
 class BrowserAnalysisTests(unittest.IsolatedAsyncioTestCase):
+    async def test_opening_book_endpoint(self):
+        services = BrowserServices()
+        spec = importlib.util.spec_from_file_location(
+            "browser_analysis", Path(__file__).parent.parent / "static" / "browser_analysis.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"js": services}):
+            spec.loader.exec_module(module)
+        await module.handle(1, "/api/opening-book", json.dumps({"fen": chess.Board().fen()}))
+        self.assertEqual(services.events[-1]["type"], "result")
+        self.assertEqual(services.events[-1]["data"], analyzer.opening_book(chess.Board().fen()))
+        await module.handle(2, "/api/opening-book", json.dumps({"fen": "bad"}))
+        self.assertEqual(services.events[-1]["type"], "error")
+        await module.handle(3, "/api/move", json.dumps({
+            "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            "uci": "g1f3", "color": "white", "depth": 2, "max_moves": 1,
+        }))
+        self.assertEqual(services.events[-1]["data"]["status"], "Excellent")
+
     async def test_stream_and_persistent_cache_reapply_options(self):
         services = BrowserServices()
         spec = importlib.util.spec_from_file_location(
