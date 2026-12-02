@@ -157,6 +157,7 @@ class AnalyzerTests(unittest.TestCase):
                 "uci": uci, "move": move, "status": status, "player_move": player_move,
                 "evaluation": evaluation, "children": children or [], "path_games": games,
                 "path_last_played": 100, "opening_name": None,
+                "loss": {"Mistake": 150, "Blunder": 300}.get(status, 0),
             }
         good = node("e7e5", "e5", "Excellent", False, -50, games=3)
         mistake = node("e2e4", "e4", "Mistake", True, 50, [good], games=4)
@@ -167,6 +168,8 @@ class AnalyzerTests(unittest.TestCase):
         unplayed = node("d2d4", "d4", "Blunder", True, -200, [good], games=0)
         result = lines_of_interest({"children": [mistake, unplayed]})
         self.assertEqual(len(result), 1)
+        strict = lines_of_interest({"children": [mistake]}, {"min_loss": 2.0})
+        self.assertTrue(strict[0].get("worst_position"))
         self.assertEqual(result[0]["moves"], ["e2e4", "e7e5"])
         self.assertEqual(result[0]["games"], 3)
         self.assertEqual(result[0]["evaluation"], -50)

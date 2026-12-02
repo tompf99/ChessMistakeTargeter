@@ -47,7 +47,7 @@
           </section>
           <section class="option-group">
             <h2>Lines of interest</h2>
-            <label>Player mistake level <select name="interest_mistake_level"><option value="Mistake">Mistake or worse</option><option value="Blunder">Blunder only</option></select></label>
+            <label>Minimum evaluation lost by player (pawns) <input name="interest_min_loss" type="number" min="0" max="100" step="0.01" value="1.01" required></label>
             <label>Minimum advantage for us (pawns) <input name="interest_min_advantage" type="number" min="0" max="100" step="0.01" value="0" required></label>
             <label>Minimum games on line <input name="interest_min_games" type="number" min="1" max="1000000" value="1" required></label>
             <label>Maximum lines (0 = unlimited) <input name="interest_max_lines" type="number" min="0" max="10000" value="0" required></label>

@@ -568,7 +568,7 @@ def classify_move(loss, is_book=False):
     return "Blunder"
 
 
-DEFAULT_INTEREST_OPTIONS = {"min_games": 1, "mistake_level": "Mistake", "min_advantage": 0.0, "max_lines": 0}
+DEFAULT_INTEREST_OPTIONS = {"min_games": 1, "min_loss": 1.01, "min_advantage": 0.0, "max_lines": 0}
 
 
 def interest_settings(options=None):
@@ -580,8 +580,7 @@ def interest_step(child, route, saw_mistake, replied, options=None):
         return None
     if not child["player_move"] and child["status"] not in ("Book", "Excellent"):
         return None
-    mistake_statuses = ("Blunder",) if interest_settings(options)["mistake_level"] == "Blunder" else ("Mistake", "Blunder")
-    mistake = child["player_move"] and child["status"] in mistake_statuses
+    mistake = child["player_move"] and child["loss"] >= interest_settings(options)["min_loss"] * 100
     return (
         route + [child],
         saw_mistake or mistake,

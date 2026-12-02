@@ -153,6 +153,10 @@ async function movePiece(from, to) {
 }
 
 function displayScore(value) {
+  if (value != null && Math.abs(value) >= 99000) {
+    const moves = Math.ceil((100000 - Math.abs(value)) / 2);
+    return `${value > 0 ? "+" : "−"}M${moves}`;
+  }
   return value == null ? "—" : `${value > 0 ? "+" : ""}${(value / 100).toFixed(2)}`;
 }
 
@@ -462,7 +466,7 @@ function render() {
   const fill = document.querySelector("#eval-fill");
   fill.style.height = `${whiteShare}%`;
   const evalScore = document.querySelector("#eval-score");
-  evalScore.textContent = Math.abs(score) >= 99000 ? (score > 0 ? "+M" : "−M") : displayScore(score);
+  evalScore.textContent = displayScore(score);
   evalScore.classList.toggle("black-advantage", score < 0);
   document.querySelector("#eval-bar").setAttribute(
     "aria-label", `${evalScore.textContent}, positive favors White`
@@ -754,7 +758,7 @@ form.addEventListener("submit", async event => {
     black_advantage: Number(values.get("black_advantage")),
     failure_percent: Number(values.get("failure_percent")),
     min_games: Number(values.get("min_games")),
-    interest_mistake_level: values.get("interest_mistake_level"),
+    interest_min_loss: Number(values.get("interest_min_loss")),
     interest_min_advantage: Number(values.get("interest_min_advantage")),
     interest_min_games: Number(values.get("interest_min_games")),
     interest_max_lines: Number(values.get("interest_max_lines"))

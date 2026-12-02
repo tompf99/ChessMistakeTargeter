@@ -130,15 +130,15 @@ def options(data):
     if site not in analyzer.SITES:
         raise ValueError("site must be chess.com or lichess.")
     result["site"] = site
-    level = data.get("interest_mistake_level", "Mistake")
-    if level not in ("Mistake", "Blunder"):
-        raise ValueError("interest_mistake_level must be Mistake or Blunder.")
+    loss = data.get("interest_min_loss", 1.01)
+    if isinstance(loss, bool) or not isinstance(loss, (int, float)) or not 0 <= loss <= 100:
+        raise ValueError("interest_min_loss must be a number between 0 and 100.")
     advantage = data.get("interest_min_advantage", 0)
     if isinstance(advantage, bool) or not isinstance(advantage, (int, float)) or not 0 <= advantage <= 100:
         raise ValueError("interest_min_advantage must be a number between 0 and 100.")
     result["interest_options"] = {
         "min_games": integer(data, "interest_min_games", 1, 1, 1000000),
-        "mistake_level": level,
+        "min_loss": loss,
         "min_advantage": advantage,
         "max_lines": integer(data, "interest_max_lines", 0, 0, 10000),
     }

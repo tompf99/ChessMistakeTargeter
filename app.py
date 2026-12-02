@@ -60,12 +60,9 @@ def site(data):
 
 
 def interest_options(data, number):
-    level = data.get("interest_mistake_level", "Mistake")
-    if level not in ("Mistake", "Blunder"):
-        raise ValueError("interest_mistake_level must be Mistake or Blunder.")
     return {
         "min_games": integer(data, "interest_min_games", 1, 1, 1000000),
-        "mistake_level": level,
+        "min_loss": number("interest_min_loss", 1.01, 0, 100),
         "min_advantage": number("interest_min_advantage", 0, 0, 100),
         "max_lines": integer(data, "interest_max_lines", 0, 0, 10000),
     }
