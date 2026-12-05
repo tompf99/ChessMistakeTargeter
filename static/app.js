@@ -196,8 +196,48 @@ function showTab(name) {
   }
 }
 
+function openItem(item) {
+  const selectedRoute = findUciRoute(line[0], item.moves);
+  if (!selectedRoute) {
+    message.textContent = "The recorded line is no longer available.";
+    return;
+  }
+  line = selectedRoute;
+  cursor = line.length - 1;
+  showTab("explorer");
+  render();
+}
+
 let conversionItems = [];
+let conversionSorted = [];
+let interestSorted = [];
 let conversionRenderPending = false;
+
+function currentItemIndex(items) {
+  const moves = line.slice(1).map(step => step.uci).join(" ");
+  return items.findIndex(item => item.moves.join(" ") === moves);
+}
+
+function stepItems(items, direction) {
+  if (!items.length) return;
+  const index = currentItemIndex(items);
+  const next = index < 0 ? (direction > 0 ? 0 : items.length - 1) : (index + direction + items.length) % items.length;
+  openItem(items[next]);
+}
+
+function updateItemNavigation() {
+  for (const [name, items] of [["interest", interestSorted], ["conversion", conversionSorted]]) {
+    const index = currentItemIndex(items);
+    document.querySelector(`#${name}-position`).textContent = items.length ? `${index < 0 ? "–" : index + 1} / ${items.length}` : "none";
+    document.querySelector(`#${name}-prev`).disabled = !items.length;
+    document.querySelector(`#${name}-next`).disabled = !items.length;
+  }
+}
+
+document.querySelector("#interest-prev").addEventListener("click", () => stepItems(interestSorted, -1));
+document.querySelector("#interest-next").addEventListener("click", () => stepItems(interestSorted, 1));
+document.querySelector("#conversion-prev").addEventListener("click", () => stepItems(conversionSorted, -1));
+document.querySelector("#conversion-next").addEventListener("click", () => stepItems(conversionSorted, 1));
 
 function renderConversions(items) {
   conversionItems = items;
@@ -207,21 +247,12 @@ function renderConversions(items) {
   const sorted = [...items].sort((a, b) =>
     b.drop - a.drop || b.games - a.games || a.line.localeCompare(b.line)
   );
+  conversionSorted = sorted;
   for (const item of sorted) {
     const row = body.insertRow();
     const button = document.createElement("button");
     button.textContent = item.line || "Starting position";
-    button.addEventListener("click", () => {
-      const selectedRoute = findUciRoute(line[0], item.moves);
-      if (!selectedRoute) {
-        message.textContent = "The recorded line is no longer available.";
-        return;
-      }
-      line = selectedRoute;
-      cursor = line.length - 1;
-      showTab("explorer");
-      render();
-    });
+    button.addEventListener("click", () => openItem(item));
     row.insertCell().append(button);
     for (const value of [
       item.games, displayScore(whiteScore(item.before)), displayScore(whiteScore(item.evaluation)),
@@ -230,6 +261,7 @@ function renderConversions(items) {
       row.insertCell().textContent = value;
     }
   }
+  updateItemNavigation();
 }
 
 function addConversion(item) {
@@ -288,22 +320,13 @@ function renderInterest(items) {
     }
     return interestSortDesc ? bVal - aVal : aVal - bVal;
   });
+  interestSorted = sorted;
   
   for (const item of sorted) {
     const row = body.insertRow();
     const button = document.createElement("button");
     button.textContent = item.line;
-    button.addEventListener("click", () => {
-      const selectedRoute = findUciRoute(line[0], item.moves);
-      if (!selectedRoute) {
-        message.textContent = "The recorded line is no longer available.";
-        return;
-      }
-      line = selectedRoute;
-      cursor = line.length - 1;
-      showTab("explorer");
-      render();
-    });
+    button.addEventListener("click", () => openItem(item));
     const lineCell = row.insertCell();
     lineCell.append(button);
     if (item.worst_position) lineCell.append(" (worst position)");
@@ -314,6 +337,7 @@ function renderInterest(items) {
   }
   
   updateTableHeaders();
+  updateItemNavigation();
 }
 
 function updateTableHeaders() {
@@ -458,6 +482,7 @@ function render() {
     boardMessage.textContent = "";
   }
   
+  updateItemNavigation();
   document.querySelector("#pager-prev").disabled = cursor === 0;
   document.querySelector("#pager-next").disabled = cursor >= line.length - 1;
   drawBoard(node.fen);
