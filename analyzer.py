@@ -626,42 +626,41 @@ def interest_entry(path):
     }
 
 
-def conversion_entry(node, path, player_color, white_advantage, black_advantage, failure_percent, min_games):
-    games = node["finished_games"]
-    wins = node["white_wins"] if player_color == chess.WHITE else node["black_wins"]
+def conversion_entry(parent, node, path, player_color, white_advantage, black_advantage, min_drop, min_games):
+    """A recorded player move that gave up evaluation from a position where the player had an advantage."""
+    before, after = parent["evaluation"], node["evaluation"]
     threshold = white_advantage if player_color == chess.WHITE else black_advantage
-    if games < min_games or node["evaluation"] is None or node["evaluation"] < threshold * 100:
-        return None
-    not_won = games - wins
-    percentage = not_won * 100 / games
-    if percentage < failure_percent:
+    if (not node.get("player_move") or node["path_games"] < min_games or before is None or after is None
+            or before < threshold * 100 or before - after < min_drop * 100):
         return None
     return {
         "moves": [item["uci"] for item in path],
         "line": format_line([item["move"] for item in path]),
-        "games": games, "not_won": not_won, "failure_percent": percentage,
-        "evaluation": node["evaluation"], "opening_name": node["opening_name"],
+        "games": node["path_games"], "before": before, "evaluation": after, "drop": before - after,
+        "opening_name": node["opening_name"],
     }
 
 
-def failed_conversions(root, player_color, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2):
+def failed_conversions(root, player_color, white_advantage=2.0, black_advantage=1.0, min_drop=1.0, min_games=1):
     found = []
     seen = set()
 
     def walk(node, path):
-        if not path or node["path_games"]:
-            key = position_key(chess.Board(node["fen"]))
+        for child in node["children"]:
+            if not child["path_games"]:
+                continue
+            child_path = path + [child]
+            key = position_key(chess.Board(child["fen"]))
             if key not in seen:
-                item = conversion_entry(node, path, player_color, white_advantage, black_advantage,
-                                        failure_percent, min_games)
+                item = conversion_entry(node, child, child_path, player_color, white_advantage,
+                                        black_advantage, min_drop, min_games)
                 if item is not None:
                     found.append(item)
                     seen.add(key)
-            for child in node["children"]:
-                walk(child, path + [child])
+            walk(child, child_path)
 
     walk(root, [])
-    return sorted(found, key=lambda item: (-item["failure_percent"], -item["games"], item["line"]))
+    return sorted(found, key=lambda item: (-item["drop"], -item["games"], item["line"]))
 
 
 def update_retirement(root, months):
@@ -676,11 +675,11 @@ def update_retirement(root, months):
 
 
 def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
-                  conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+                  conversion=None, white_advantage=2.0, black_advantage=1.0, min_drop=1.0, min_games=1,
                   engine_choices=ENGINE_CHOICES, interest_options=None):
     """Scores and swings are always from the chosen player's perspective."""
     steps = evaluate_tree_steps(root, player_color, depth, max_moves, start_ply, progress, interest, conversion,
-                                white_advantage, black_advantage, failure_percent, min_games, engine_choices,
+                                white_advantage, black_advantage, min_drop, min_games, engine_choices,
                                 interest_options)
     try:
         request = next(steps)
@@ -699,7 +698,7 @@ def evaluate_tree(root, engine, player_color, depth, max_moves, start_ply=0, pro
 
 
 def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progress=None, interest=None,
-                        conversion=None, white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+                        conversion=None, white_advantage=2.0, black_advantage=1.0, min_drop=1.0, min_games=1,
                         engine_choices=ENGINE_CHOICES, interest_options=None):
     """Yield engine searches so the same analysis can use synchronous or asynchronous engines."""
     cache = {}
@@ -837,19 +836,18 @@ def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progr
     announced = set()
     announced_conversions = set()
 
-    def announce_conversion(node, path):
+    def announce_conversion(parent, node, path):
         if not conversion:
             return
         key = position_key(chess.Board(node["fen"]))
         if key in announced_conversions:
             return
-        item = conversion_entry(node, path, player_color, white_advantage, black_advantage,
-                                failure_percent, min_games)
+        item = conversion_entry(parent, node, path, player_color, white_advantage, black_advantage,
+                                min_drop, min_games)
         if item is not None:
             announced_conversions.add(key)
             conversion(item)
 
-    announce_conversion(root, [])
     for completed_games, game_path in enumerate(game_paths, 1):
         node = root
         route = ()
@@ -869,7 +867,7 @@ def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progr
                         interest_state = None
             yield from initialize(child, ply, route, node["opening_name"])
             conversion_path.append(child)
-            announce_conversion(child, conversion_path)
+            announce_conversion(node, child, conversion_path)
             node = child
         if progress and total_games:
             progress("analysis", completed_games, total_games)
@@ -972,7 +970,7 @@ def find_engine():
 
 
 def analyze(username, color, max_moves, max_games, depth, progress=None, retirement_months=6,
-            white_advantage=2.0, black_advantage=1.0, failure_percent=25.0, min_games=2,
+            white_advantage=2.0, black_advantage=1.0, min_drop=1.0, min_games=1,
             engine_choices=ENGINE_CHOICES, interest_options=None, site="chess.com"):
     validate_username(username, site)
     if progress:
@@ -997,7 +995,7 @@ def analyze(username, color, max_moves, max_games, depth, progress=None, retirem
         "lines_of_interest": lines_of_interest(root, interest_options),
         "failed_conversions": failed_conversions(
             root, chess.WHITE if color == "white" else chess.BLACK,
-            white_advantage, black_advantage, failure_percent, min_games,
+            white_advantage, black_advantage, min_drop, min_games,
         ),
         "username": username, "color": color, "max_moves": max_moves,
         "depth": depth,
@@ -1007,7 +1005,7 @@ def analyze(username, color, max_moves, max_games, depth, progress=None, retirem
 
 def analyze_with_streaming(username, color, max_moves, max_games, depth, progress=None, interest=None,
                            conversion=None, retirement_months=6, white_advantage=2.0, black_advantage=1.0,
-                           failure_percent=25.0, min_games=2, engine_choices=ENGINE_CHOICES,
+                           min_drop=1.0, min_games=1, engine_choices=ENGINE_CHOICES,
                            interest_options=None, site="chess.com"):
     """Analyze games and yield partial results as analysis progresses."""
     validate_username(username, site)
@@ -1028,7 +1026,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
             "lines_of_interest": lines_of_interest(root, interest_options),
             "failed_conversions": failed_conversions(
                 root, chess.WHITE if color == "white" else chess.BLACK,
-                white_advantage, black_advantage, failure_percent, min_games,
+                white_advantage, black_advantage, min_drop, min_games,
             ),
             "username": username, "color": color, "max_moves": max_moves,
             "depth": depth,
@@ -1067,7 +1065,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
                 evaluate_tree(root, cached_engine, chess.WHITE if color == "white" else chess.BLACK,
                               depth, max_moves, progress=progress, interest=interest, conversion=conversion,
                               white_advantage=white_advantage, black_advantage=black_advantage,
-                              failure_percent=failure_percent, min_games=min_games, engine_choices=engine_choices,
+                              min_drop=min_drop, min_games=min_games, engine_choices=engine_choices,
                               interest_options=interest_options)
     except FileNotFoundError as exc:
         raise RuntimeError("Stockfish was not found. Install it or set STOCKFISH_PATH.") from exc
@@ -1086,7 +1084,7 @@ def analyze_with_streaming(username, color, max_moves, max_games, depth, progres
         "lines_of_interest": lines_of_interest(root, interest_options),
         "failed_conversions": failed_conversions(
             root, chess.WHITE if color == "white" else chess.BLACK,
-            white_advantage, black_advantage, failure_percent, min_games,
+            white_advantage, black_advantage, min_drop, min_games,
         ),
         "username": username, "color": color, "max_moves": max_moves,
         "depth": depth,

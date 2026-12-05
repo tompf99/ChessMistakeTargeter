@@ -56,8 +56,8 @@
             <h2>Failed conversions</h2>
             <label>White advantage (pawns) <input name="white_advantage" type="number" min="0.01" max="100" step="0.01" value="2" required></label>
             <label>Black advantage (pawns) <input name="black_advantage" type="number" min="0.01" max="100" step="0.01" value="1" required></label>
-            <label>Not won threshold (%) <input name="failure_percent" type="number" min="0.01" max="100" step="0.01" value="25" required></label>
-            <label>Minimum finished games <input name="min_games" type="number" min="2" max="1000000" value="2" required></label>
+            <label>Minimum evaluation drop (pawns) <input name="min_drop" type="number" min="0.01" max="100" step="0.01" value="1" required></label>
+            <label>Minimum games on move <input name="min_games" type="number" min="1" max="1000000" value="1" required></label>
           </section>
         </dialog>
       </div>
@@ -116,8 +116,8 @@
         <p id="interest-empty" hidden>No matching recorded lines.</p>
       </div>
       <div id="conversions" role="tabpanel" aria-labelledby="conversions-tab" hidden>
-        <div class="interest-heading">Positions where the player did not convert an advantage</div>
-        <div class="table-wrap"><table><thead><tr><th>Line</th><th>Finished games</th><th>Not won</th><th>Not won %</th><th>Eval</th></tr></thead><tbody id="conversion-lines"></tbody></table></div>
+        <div class="interest-heading">Player moves that gave up an advantage</div>
+        <div class="table-wrap"><table><thead><tr><th>Line</th><th>Games</th><th>Eval before</th><th>Eval after</th><th>Drop</th></tr></thead><tbody id="conversion-lines"></tbody></table></div>
         <p id="conversion-empty" hidden>No matching positions.</p>
       </div>
     </section>

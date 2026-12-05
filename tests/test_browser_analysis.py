@@ -28,7 +28,7 @@ class BrowserServices:
         fen, _, multipv, roots = json.loads(request)
         board = chess.Board(fen)
         moves = roots if roots is not None else sorted(move.uci() for move in board.legal_moves)
-        score = 200 if board.turn == chess.WHITE else -200
+        score = 200 if fen == chess.Board().fen() else 0
         return json.dumps([{"kind": "cp", "score": score, "move": move} for move in moves[:multipv or 1]])
 
     def emitEvent(self, request_id, event):
@@ -55,7 +55,7 @@ class BrowserAnalysisTests(unittest.IsolatedAsyncioTestCase):
         services.cache["games:" + analyzer.cache_key("Fixture", "white", 12)] = json.dumps(games)
         payload = {
             "username": "Fixture", "color": "white", "max_games": 12, "max_moves": 1,
-            "depth": 2, "white_advantage": 2, "failure_percent": 25,
+            "depth": 2, "white_advantage": 2, "min_drop": 1,
         }
         await module.handle(1, "/api/analyze/stream", json.dumps(payload))
         self.assertIn("partial", [event["type"] for event in services.events])

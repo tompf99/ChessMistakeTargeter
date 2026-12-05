@@ -205,7 +205,7 @@ function renderConversions(items) {
   body.replaceChildren();
   document.querySelector("#conversion-empty").hidden = items.length > 0;
   const sorted = [...items].sort((a, b) =>
-    b.failure_percent - a.failure_percent || b.games - a.games || a.line.localeCompare(b.line)
+    b.drop - a.drop || b.games - a.games || a.line.localeCompare(b.line)
   );
   for (const item of sorted) {
     const row = body.insertRow();
@@ -224,8 +224,8 @@ function renderConversions(items) {
     });
     row.insertCell().append(button);
     for (const value of [
-      item.games, item.not_won, `${item.failure_percent.toFixed(1)}%`,
-      displayScore(whiteScore(item.evaluation))
+      item.games, displayScore(whiteScore(item.before)), displayScore(whiteScore(item.evaluation)),
+      displayScore(item.drop)
     ]) {
       row.insertCell().textContent = value;
     }
@@ -756,7 +756,7 @@ form.addEventListener("submit", async event => {
     retirement_months: Number(values.get("retirement_months")),
     white_advantage: Number(values.get("white_advantage")),
     black_advantage: Number(values.get("black_advantage")),
-    failure_percent: Number(values.get("failure_percent")),
+    min_drop: Number(values.get("min_drop")),
     min_games: Number(values.get("min_games")),
     interest_min_loss: Number(values.get("interest_min_loss")),
     interest_min_advantage: Number(values.get("interest_min_advantage")),

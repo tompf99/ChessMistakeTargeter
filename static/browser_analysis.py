@@ -116,11 +116,11 @@ def integer(data, key, default, minimum, maximum):
 def options(data):
     result = {
         "retirement_months": integer(data, "retirement_months", 6, 0, 120),
-        "min_games": integer(data, "min_games", 2, 2, 1000000),
+        "min_games": integer(data, "min_games", 1, 1, 1000000),
         "engine_choices": integer(data, "engine_choices", 1, 1, 218),
     }
     for key, default, maximum in (
-        ("white_advantage", 2, 100), ("black_advantage", 1, 100), ("failure_percent", 25, 100),
+        ("white_advantage", 2, 100), ("black_advantage", 1, 100), ("min_drop", 1, 100),
     ):
         value = data.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= maximum:
@@ -197,7 +197,7 @@ async def analyze(request_id, data):
         "lines_of_interest": analyzer.lines_of_interest(root, settings["interest_options"]),
         "failed_conversions": analyzer.failed_conversions(
             root, player_color, settings["white_advantage"], settings["black_advantage"],
-            settings["failure_percent"], settings["min_games"],
+            settings["min_drop"], settings["min_games"],
         ),
         "username": username, "color": color, "max_moves": max_moves, "depth": depth,
         "generated_at": datetime.now(timezone.utc).isoformat(),

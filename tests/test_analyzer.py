@@ -88,58 +88,34 @@ class AnalyzerTests(unittest.TestCase):
             tree, _ = build_tree(games, 1)
         self.assertTrue(tree["children"]["e2e4"]["retired"])
 
-    def test_failed_conversions_use_known_results_and_player_perspective(self):
-        games = [
-            game('[Result "1-0"]\n\n1. e4 e5 1-0', 4),
-            game('[Result "0-1"]\n\n1. e4 e5 0-1', 3),
-            game('[Result "1/2-1/2"]\n\n1. e4 e5 1/2-1/2', 2),
-            game("1. e4 e5 *", 1),
-        ]
+    def test_failed_conversions_are_player_moves_that_drop_an_advantage(self):
+        games = [game("1. e4 e5 *", 2), game("1. e4 e5 *", 1)]
         board = chess.Board()
+        scores = {board.fen(): 200}
         board.push_san("e4")
+        scores[board.fen()] = 50
         tree, _ = build_tree(games, 1)
-        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 1)
-        found = failed_conversions(tree, chess.WHITE, 2, 1, 50, 2)
-        row = next(item for item in found if item["moves"] == ["e2e4"])
-        self.assertEqual((row["games"], row["not_won"], row["failure_percent"]), (3, 2, 200 / 3))
-        self.assertFalse(failed_conversions(tree, chess.WHITE, 2.01, 1, 50, 2))
-        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 67, 2))
-        tree, _ = build_tree(games, 1)
-        evaluate_tree(tree, FakeEngine({board.fen(): -100}), chess.BLACK, 2, 1)
-        self.assertTrue(any(item["moves"] == ["e2e4"] for item in
-                            failed_conversions(tree, chess.BLACK, 2, 1, 25, 2)))
+        evaluate_tree(tree, FakeEngine(scores), chess.WHITE, 2, 1)
+        row = failed_conversions(tree, chess.WHITE, 2, 1, 1.5, 2)[0]
+        self.assertEqual((row["moves"], row["games"], row["before"], row["evaluation"], row["drop"]),
+                         (["e2e4"], 2, 200, 50, 150))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2.01, 1, 1.5, 2))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 1.51, 2))
+        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 1.5, 3))
 
-    def test_conversion_counts_each_game_once_when_position_repeats(self):
-        games = [game('[Result "0-1"]\n\n1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 0-1', 1)]
-        tree, _ = build_tree(games, 4)
-        self.assertEqual((tree["position_games"], tree["finished_games"], tree["black_wins"]), (1, 1, 1))
-
-    def test_failed_conversion_includes_exact_threshold_and_minimum(self):
-        games = [
-            game(f'[Result "{result}"]\n\n1. e4 e5 {result}', index + 1)
-            for index, result in enumerate(("1-0", "1-0", "1-0", "0-1"))
-        ]
+    def test_failed_conversions_skip_opponent_moves(self):
+        games = [game("1. Nf3 d5 2. g3 Nf6 *", 1), game("1. g3 d5 2. Nf3 Nf6 *", 2)]
         board = chess.Board()
-        board.push_san("e4")
-        tree, _ = build_tree(games, 1)
-        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 1)
-        self.assertEqual(failed_conversions(tree, chess.WHITE, 2, 1, 25, 4)[0]["failure_percent"], 25)
-        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 25.01, 4))
-        self.assertFalse(failed_conversions(tree, chess.WHITE, 2, 1, 25, 5))
-
-    def test_failed_conversions_combine_transposed_positions_once(self):
-        games = [
-            game('[Result "0-1"]\n\n1. Nf3 d5 2. g3 Nf6 0-1', 1),
-            game('[Result "1-0"]\n\n1. g3 d5 2. Nf3 Nf6 1-0', 2),
-        ]
-        board = chess.Board()
-        for san in ("Nf3", "d5", "g3", "Nf6"):
+        scores = {board.fen(): 0}
+        for san in ("Nf3", "d5", "g3"):
             board.push_san(san)
+            scores[board.fen()] = 300 if san == "d5" else 0
+        board.push_san("Nf6")
+        scores[board.fen()] = 100
         tree, _ = build_tree(games, 2)
-        evaluate_tree(tree, FakeEngine({board.fen(): 200}), chess.WHITE, 2, 2)
-        found = failed_conversions(tree, chess.WHITE)
-        self.assertEqual(len(found), 1)
-        self.assertEqual((found[0]["games"], found[0]["not_won"], found[0]["failure_percent"]), (2, 1, 50))
+        evaluate_tree(tree, FakeEngine(scores), chess.WHITE, 2, 2)
+        found = failed_conversions(tree, chess.WHITE, 2, 1, 1, 1)
+        self.assertEqual([item["moves"] for item in found], [["g1f3", "d7d5", "g2g3"]])
 
     def test_lichess_games_are_converted_and_filtered(self):
         raw = {"variant": "standard", "pgn": "1. e4 e5 *", "lastMoveAt": 5000,
@@ -650,13 +626,13 @@ os._exit(0)
         board = chess.Board()
         board.push_san("e4")
         payload = {"username": "Alice", "color": "white", "depth": 2, "max_moves": 1,
-                   "white_advantage": 2, "failure_percent": 50, "min_games": 2}
+                   "white_advantage": 2, "min_drop": 1, "min_games": 2}
         with tempfile.TemporaryDirectory() as directory, \
              patch("analyzer.CACHE_DIR", Path(directory)), \
              patch("analyzer.fetch_games", return_value=games), \
              patch("analyzer.find_engine", return_value=sys.executable), \
              patch("analyzer.chess.engine.SimpleEngine.popen_uci") as factory:
-            factory.return_value.__enter__.return_value = FakeEngine({board.fen(): 200})
+            factory.return_value.__enter__.return_value = FakeEngine({chess.Board().fen(): 200, board.fen(): 50})
             client = app.test_client()
             response = client.post("/api/analyze/stream", json=payload)
             events = [json.loads(row) for row in response.get_data(as_text=True).splitlines()]
@@ -747,7 +723,7 @@ os._exit(0)
     def test_api_rejects_invalid_conversion_and_retirement_options(self):
         client = app.test_client()
         for key, value in [("retirement_months", -1), ("white_advantage", 0), ("black_advantage", True),
-                           ("failure_percent", 101), ("min_games", 1)]:
+                           ("min_drop", 101), ("min_games", 0)]:
             for url in ("/api/analyze", "/api/analyze/stream"):
                 response = client.post(url, json={"username": "Alice", "color": "white", key: value})
                 self.assertEqual(response.status_code, 400, (url, key))
