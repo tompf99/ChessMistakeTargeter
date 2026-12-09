@@ -52,3 +52,5 @@ The **Failed conversions** tab lists recorded player moves made from a position 
 Engine scores are estimates; depth and the sampled games affect results. Forced mate scores are represented as large centipawn values. The tool does not claim that a line is objectively best or use win/loss percentages.
 
 Choose **Chess.com** or **Lichess** in the Site selector. Lichess games are limited to standard chess. On narrow (mobile) screens the recent-games field defaults to 25 and arrow buttons at the bottom of the screen step through the line.
+
+The Explorer lists links (up to the 10 most recent) to the Chess.com or Lichess games that reached the current position, including by transposition.

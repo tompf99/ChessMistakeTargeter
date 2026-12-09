@@ -117,11 +117,22 @@ class AnalyzerTests(unittest.TestCase):
         found = failed_conversions(tree, chess.WHITE, 2, 1, 1, 1)
         self.assertEqual([item["moves"] for item in found], [["g1f3", "d7d5", "g2g3"]])
 
+    def test_nodes_link_recent_games_including_transpositions(self):
+        games = [
+            {**game("1. Nf3 d5 2. g3 *", 1), "url": "https://www.chess.com/game/live/1"},
+            {**game("1. g3 d5 2. Nf3 *", 2), "url": "https://www.chess.com/game/live/2"},
+            game("1. g3 d5 2. Nf3 *", 3),
+        ]
+        tree, _ = build_tree(games, 2)
+        node = tree["children"]["g1f3"]["children"]["d7d5"]["children"]["g2g3"]
+        self.assertEqual([item["url"] for item in node["game_links"]],
+                         ["https://www.chess.com/game/live/2", "https://www.chess.com/game/live/1"])
+
     def test_lichess_games_are_converted_and_filtered(self):
-        raw = {"variant": "standard", "pgn": "1. e4 e5 *", "lastMoveAt": 5000,
+        raw = {"variant": "standard", "id": "abcd1234", "pgn": "1. e4 e5 *", "lastMoveAt": 5000,
                "players": {"white": {"user": {"name": "Alice"}}, "black": {"user": {"name": "Bob"}}}}
         self.assertEqual(parse_lichess_game(json.dumps(raw), "alice", "white"), {
-            "pgn": "1. e4 e5 *", "rules": "chess", "end_time": 5, "white": {"username": "Alice"}})
+            "pgn": "1. e4 e5 *", "rules": "chess", "url": "https://lichess.org/abcd1234", "end_time": 5, "white": {"username": "Alice"}})
         self.assertIsNone(parse_lichess_game(json.dumps({**raw, "variant": "crazyhouse"}), "alice", "white"))
         self.assertIsNone(parse_lichess_game(json.dumps(raw), "alice", "black"))
         self.assertIn("/games/user/Alice?color=white&", lichess_url("Alice", "white", 25))

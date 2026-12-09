@@ -56,7 +56,7 @@ def parse_lichess_game(line, username, color):
     if game.get("variant") != "standard" or not game.get("pgn") or name.casefold() != username.casefold():
         return None
     return {
-        "pgn": game["pgn"], "rules": "chess", "end_time": (game.get("lastMoveAt") or game.get("createdAt", 0)) // 1000,
+        "pgn": game["pgn"], "rules": "chess", "url": f"https://lichess.org/{game['id']}" if game.get("id") else None, "end_time": (game.get("lastMoveAt") or game.get("createdAt", 0)) // 1000,
         color: {"username": name},
     }
 ENGINE_CHOICES = 1
@@ -227,7 +227,7 @@ class CachedEngine:
 
 def analysis_cache_key(username, color, max_moves, depth, max_games, engine_choices=ENGINE_CHOICES, site="chess.com"):
     """Generate a cache key for analysis."""
-    key_str = f"analysis-v5:{username}:{color}:{max_moves}:{depth}:{max_games or 'unlimited'}:{engine_choices}"
+    key_str = f"analysis-v6:{username}:{color}:{max_moves}:{depth}:{max_games or 'unlimited'}:{engine_choices}"
     if site != "chess.com":
         key_str = f"{site}:{key_str}"
     return hashlib.md5(key_str.encode()).hexdigest()
@@ -392,12 +392,17 @@ def fetch_games_streaming(username, color, limit, batch_size=5, progress=None):
     clear_archive_checkpoints(fetch_key)
 
 
+def recent_game_links(stat, limit=10):
+    links = sorted(stat.get("links", {}).values(), key=lambda item: (-item[0], item[1]))[:limit]
+    return [{"url": url, "date": date} for date, url in links]
+
+
 def new_node(san, fen, uci=None):
     return {
         "move": san, "uci": uci, "fen": fen, "games": 0, "position_games": 0,
         "path_games": 0, "path_last_played": 0,
         "last_played": 0, "opening_name": None, "transpositions": [],
-        "retired": False, "retirement_eligible": False,
+        "retired": False, "retirement_eligible": False, "game_links": [],
         "finished_games": 0, "white_wins": 0, "black_wins": 0,
         "children": {}, "evaluation": None, "swing": None,
         "rank": None, "loss": None, "engine_choice": False,
@@ -447,12 +452,12 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
     game_paths = []
     position_stats = defaultdict(lambda: {
         "games": set(), "last_played": 0, "routes": defaultdict(set),
-        "finished_games": 0, "white_wins": 0, "black_wins": 0,
+        "finished_games": 0, "white_wins": 0, "black_wins": 0, "links": {},
     })
     edge_stats = defaultdict(lambda: {"games": set(), "last_played": 0})
     opportunities = defaultdict(list)
 
-    def add_position(key, game_id, date, path, outcome):
+    def add_position(key, game_id, date, path, outcome, game_url=None):
         stat = position_stats[key]
         if game_id not in stat["games"] and outcome in ("1-0", "0-1", "1/2-1/2"):
             stat["finished_games"] += 1
@@ -461,6 +466,8 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
         stat["games"].add(game_id)
         stat["last_played"] = max(stat["last_played"], date)
         stat["routes"][tuple(path)].add(game_id)
+        if game_url:
+            stat["links"][game_id] = (date, game_url)
         return key
 
     for game_id, game in enumerate(games):
@@ -487,6 +494,7 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
             skipped += 1
             continue
         date = game.get("end_time", 0)
+        game_url = game.get("url")
         outcome = parsed.headers.get("Result")
         node = root
         node["games"] += 1
@@ -494,7 +502,7 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
         node["path_games"] += 1
         node["path_last_played"] = max(node["path_last_played"], date)
         path = []
-        node["position_key"] = add_position(moves[0][3], game_id, date, path, outcome)
+        node["position_key"] = add_position(moves[0][3], game_id, date, path, outcome, game_url)
         node["_path"] = tuple(path)
         for ply, (uci, san, fen, source_key, target_key) in enumerate(moves):
             edge = edge_stats[(source_key, uci)]
@@ -510,7 +518,7 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
             node["uci"] = uci
             node["position_key"] = target_key
             node["_path"] = tuple(path)
-            add_position(target_key, game_id, date, path, outcome)
+            add_position(target_key, game_id, date, path, outcome, game_url)
         game_paths.append((date, game_id, tuple(move[0] for move in moves)))
 
     cutoff = retirement_cutoff(retirement_months)
@@ -539,6 +547,7 @@ def build_tree(games, max_moves, retirement_months=6, player_color=chess.WHITE):
         stat = position_stats.get(node["position_key"])
         if stat:
             node["position_games"] = len(stat["games"])
+            node["game_links"] = recent_game_links(stat)
             for field in ("finished_games", "white_wins", "black_wins"):
                 node[field] = stat[field]
             routes = sorted(stat["routes"].items(), key=lambda item: (-len(item[1]), item[0]))
@@ -753,6 +762,7 @@ def evaluate_tree_steps(root, player_color, depth, max_moves, start_ply=0, progr
         if not stat:
             return
         node["position_games"] = len(stat["games"])
+        node["game_links"] = recent_game_links(stat)
         for field in ("finished_games", "white_wins", "black_wins"):
             node[field] = stat[field]
         node["transpositions"] = [

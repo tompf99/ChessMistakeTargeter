@@ -390,7 +390,7 @@ function mergeFocusedPosition(node, focused) {
       child = {
         ...evaluated, games: played.games, last_played: played.last_played,
         position_games: played.position_games, opening_name: played.opening_name,
-        transpositions: played.transpositions, retired: played.retired,
+        transpositions: played.transpositions, game_links: played.game_links, retired: played.retired,
         retirement_eligible: played.retirement_eligible, status: null
       };
     } else if (!child) {
@@ -401,6 +401,7 @@ function mergeFocusedPosition(node, focused) {
       child.position_games = played.position_games;
       child.opening_name = played.opening_name;
       child.transpositions = played.transpositions;
+      child.game_links = played.game_links;
       child.retired = played.retired;
       child.retirement_eligible = played.retirement_eligible;
     }
@@ -523,6 +524,27 @@ function render() {
       list.append(item);
     }
     transpositions.append(heading, list);
+  }
+  const gamesBox = document.querySelector("#game-links");
+  gamesBox.replaceChildren();
+  const links = node.game_links || [];
+  gamesBox.hidden = links.length === 0;
+  if (links.length) {
+    const heading = document.createElement("strong");
+    const site = settings.site === "lichess" ? "Lichess" : "Chess.com";
+    heading.textContent = `Recent games here on ${site}:`;
+    const list = document.createElement("ul");
+    for (const gameLink of links) {
+      const item = document.createElement("li");
+      const anchor = document.createElement("a");
+      anchor.href = gameLink.url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = gameLink.date ? new Date(gameLink.date * 1000).toISOString().slice(0, 10) : "Game";
+      item.append(anchor);
+      list.append(item);
+    }
+    gamesBox.append(heading, list);
   }
   const path = document.querySelector("#path");
   path.replaceChildren();
